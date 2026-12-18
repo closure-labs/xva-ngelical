@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for src in setup.sh zealous.sh host/zealos-qemu-wrapper tests/*.sh efi/build.sh; do bash -n "$src"; done
+for src in setup.sh zealous.sh host/zealos-qemu-wrapper agent/*.sh tests/*.sh efi/build.sh; do bash -n "$src"; done
 expected=$(sha256sum zealous.sh)
 python3 tools/standalone.py
 echo "$expected" | sha256sum -c -

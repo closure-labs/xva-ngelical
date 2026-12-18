@@ -5,3 +5,4 @@ efi/prime.ld
 efi/prime.bin
 efi/prime.elf
 __pycache__/
+agent/dist/

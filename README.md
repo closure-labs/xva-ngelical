@@ -96,6 +96,12 @@ SATARep;
 
 Check for C and D, the QEMU disk, and the result 4. The empty DVD probe can take several seconds. If the animated logo returns, move the mouse or press Space to dismiss the screensaver. A disk-only start still needs the helper. Start on a verified host every time. Host affinity alone does not prevent migration or failover.
 
+## Optional ZealOS guest agent
+
+After verifying the installed system boots from disk, use the [agent ISO and checksums](https://github.com/closure-labs/zealous/releases/tag/agent-v0.1.0) to publish OS identity, memory statistics and a heartbeat to XenStore. The agent runs in a guest terminal and requires no additional host software. For a reliable mount, attach the disc before starting the VM.
+
+Follow the [run, verify and build instructions](agent/README.md). This experimental agent does not supply PV drivers or handle shutdown requests. The provisioning script leaves it optional.
+
 ## Troubleshooting and source
 
 See [DESIGN.md](DESIGN.md) for device details, failure modes, manual recovery, verification scope, rebuilding the helper and removal. The source entry point is [setup.sh](setup.sh). In a full checkout it accepts the same options as the standalone file. Use `bash tests/run.sh` on a development machine to check both entry points offline.

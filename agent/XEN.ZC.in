@@ -1,0 +1,80 @@
+// Zealous 0.1.0. Verify the ISO on the host before running any code.
+// Use one terminal for the agent. Escape stops it between samples.
+
+U0 XenRun()
+{
+    I64 n=0,i,ch,rc,total,used;
+    I64 check=0;
+    U8 *img,*page;
+    I64 *args;
+    Bool stop=FALSE;
+
+    if (FramePtr("ZealousRunning",sys_task))
+    {
+        "Another Zealous session is registered.\n";
+        return;
+    }
+    img=FileRead("XEN.BIN",&n);
+    if (img && n==@SIZE@)
+        for (i=0;i<n;i++)
+            check=(check*33+img[i])&0xFFFFFFFF;
+    if (!img || n!=@SIZE@ || check!=@CHECK@)
+    {
+        "XEN.BIN mismatch: %d bytes, check %d.\n",n,check;
+        Free(img);
+        return;
+    }
+    page=CAllocAligned(4096,4096,Fs->code_heap);
+    args=img+8;
+    args[0]=sys_os_version_str;
+    args[3]=page;
+    args[4]=dev.uncached_alias;
+    args[5]=0;
+    if (FramePtr("ZealousRunning",sys_task))
+    {
+        Free(img);
+        Free(page);
+        return;
+    }
+    FramePtrAdd("ZealousRunning",1,sys_task);
+    "Zealous 0.1.0 on %s\n",sys_os_version_str;
+    while (!stop)
+    {
+        total=sys_code_bp->alloced_u8s;
+        used=sys_code_bp->used_u8s;
+        if (sys_data_bp)
+        {
+            total+=sys_data_bp->alloced_u8s;
+            used+=sys_data_bp->used_u8s;
+        }
+        args[1]=total>>10;
+        args[2]=(total-used)>>10;
+        args[5]++;
+        rc=Call(img);
+        if (rc)
+        {
+            if (rc==1)
+                "No Xen HVM detected.\n";
+            else
+                "Zealous error %d at step %d.\n",rc,args[6];
+            break;
+        }
+        if (args[5]==1)
+            "XenStore verified. Esc stops reporting.\n";
+        "Sample %d: %d / %d KiB free\n",args[5],args[2],args[1];
+        for (i=0;i<240;i++)
+        {
+            Sleep(250);
+            if (KeyScan(&ch) && ch==CH_ESC)
+            {
+                stop=TRUE;
+                break;
+            }
+        }
+    }
+    FramePtrDel("ZealousRunning",sys_task);
+    Free(page);
+    Free(img);
+    "Zealous stopped.\n";
+}
+XenRun;
