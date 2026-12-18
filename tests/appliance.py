@@ -30,6 +30,17 @@ RELEASE = dict(name=f'Pre-Built ISOs [{COMMIT}]', draft=False, prerelease=False,
 
 
 class BuildTests(unittest.TestCase):
+    def test_wrapped_installation_status(self):
+        import textwrap
+        for width in (31, 41, 63):
+            entries = [f'{d}:/ drive added as a Limine.CONF menu entry.' for d in 'CD']
+            text = '\n'.join(f'?{row:<{width}}? Other window ?'
+                             for msg in entries + ['Reboot Now (y or n)?']
+                             for row in textwrap.wrap(msg, width))
+            self.assertTrue(guest.installation_complete(text))
+            self.assertFalse(guest.installation_complete(text.replace('D:/', 'C:/')))
+            self.assertFalse(guest.installation_complete(text.replace('Reboot Now', 'Waiting')))
+
     def test_lost_keys(self):
         vm = guest.Console(None, None, None, 'install', '2.03.122')
         command = 'winmgr.ideal_refresh_tS=tS+15;'

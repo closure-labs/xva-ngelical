@@ -209,6 +209,15 @@ def defer_redraw(vm, seconds):
     vm.key('ctrl', 'alt', 'x')
 
 
+def installation_complete(screen):
+    # The installer is in the leftmost tiled window. Its status can span
+    # two rows at different word boundaries when other windows are open.
+    rows = [row[1:].split('?', 1)[0].strip() for row in screen.splitlines() if row.startswith('?')]
+    messages = ' '.join(rows)
+    return 'Reboot Now' in messages and all(
+        f'{letter}:/ drive added as a Limine.CONF menu entry.' in messages for letter in 'CD')
+
+
 def install(vm):
     vm.wait('ZealOS live CD', lambda s: 'Install onto hard drive' in s and
             vm.version.search(s), 150)
@@ -233,9 +242,7 @@ def install(vm):
     vm.wait('stock installer copying to C', lambda s: 'Copying T:/' in s and 'C:/' in s, 150)
     vm.save('copy')
     defer_redraw(vm, 60)
-    # With three tiled windows, the end of each status message wraps.
-    vm.wait('completed C and D installation', lambda s: 'Reboot Now' in s and
-            all(f'{letter}:/ drive added as a Limine.CONF' in s for letter in 'CD'), 120)
+    vm.wait('completed C and D installation', installation_complete, 120)
     vm.save('complete')
 
 
