@@ -1,0 +1,7 @@
+efi/BOOTX64.EFI
+efi/helper.img
+efi/prime.o
+efi/prime.ld
+efi/prime.bin
+efi/prime.elf
+__pycache__/
