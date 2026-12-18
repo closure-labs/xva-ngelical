@@ -2,6 +2,15 @@
 # XCP-ng 8.3 dom0, Bash 4. Run from the checked-out repository.
 set -Eeuo pipefail
 umask 077
+if [[ ${1-} == --build ]]; then
+    shift
+    cd "$(dirname "$0")"
+    if [[ ! -f tools/ordain.sh || ! -f temple.pkr.hcl ]]; then
+        echo 'Use ./anoint --build in a full XVA-ngelical checkout on a Linux workstation.' >&2
+        exit 1
+    fi
+    exec bash tools/ordain.sh "$@"
+fi
 root=$(cd "$(dirname "$0")" && pwd)
 conf=/etc/xenopsd.conf.d/90-zealous.conf
 launcher=/usr/local/sbin/zealous-qemu-wrapper
@@ -10,24 +19,40 @@ firmware_dir=/usr/share/edk2
 loader=/usr/libexec/xen/bin/xenguest
 tested_ovmf=zealous-xen-20261117-3.fc45.fd
 tested_ovmf_sha=2ad8e592474423bc13054d4204827e7167a7af05a8492f06062b340a99e4b8da
-firmware_url=https://github.com/closure-labs/zealous/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz
+firmware_url=https://github.com/closure-labs/xva-ngelical/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz
 firmware_archive_sha=ee4fdd108b2c1cf5218fb09ac67cc145926e02a0f09f2d64c15a29ea62bd6e55
 ovmf= ovmf_sha= boot=auto download_ovmf=no
 inventory=/etc/xensource-inventory
 api=https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest
+gospel=
 helper_sha=d02de4183779c5d8d27e703f569ec43e34361a3c82dcfa7b796a3bffe7868ef3
-xva_url=https://github.com/closure-labs/zealous/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva
+xva_url=https://github.com/closure-labs/xva-ngelical/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva
 xva_size=32093332
 xva_sha=84c66f3123034a4d6a6ddff8c6a843fd1f3dbc96f95cf9061d1c06dd9c196587
-xva_file=
+xva_file= allow_rolling_file=no
 iso_sr= disk_sr= name=ZealOS named=no mode=setup vm= tmp= partial= yes=no local_iso=no
 script=$(basename "$0")
 printf -v run_script '%q' "$(readlink -f "$0")"
 default_gib=2
 max_gib=2040
-disk_gib=
+disk_gib= memory= vcpus=
+preach() { printf '%s\n' "$*"; }
+die() { preach "anoint: $*" >&2; exit 1; }
 valid_size() {
     [[ $1 =~ ^[1-9][0-9]{0,3}$ ]] && (( $1 <= max_gib ))
+}
+set_memory() {
+    local amount
+    # Validate before Bash evaluates any argument as arithmetic.
+    [[ $1 =~ ^([1-9][0-9]{0,4})([GgMm])([Ii][Bb])?$ ]] ||
+        die 'Use a whole number of GiB or MiB for --tithe, for example 2G or 1536MiB.'
+    amount=${BASH_REMATCH[1]}
+    case ${BASH_REMATCH[2]} in
+        G|g) (( amount <= 16 )) || die 'Use 1 to 16 GiB for --tithe.'
+             memory=${amount}GiB ;;
+        M|m) (( amount >= 1024 && amount <= 16384 )) || die 'Use 1024 to 16384 MiB for --tithe.'
+             memory=${amount}MiB ;;
+    esac
 }
 choose_size() {
     local reply
@@ -42,6 +67,7 @@ choose_size() {
         done
     fi
     disk_gib=${disk_gib:-$default_gib}
+    preach "VM resources: $vcpus vCPU(s), $memory fixed RAM."
     if [[ -n $ovmf ]]; then
         echo "System VDI: $disk_gib GiB. Per-VM firmware: $ovmf. No helper disk."
     else
@@ -50,19 +76,29 @@ choose_size() {
 }
 usage() {
     cat <<HELP
-bash $script [--check] [--name NAME] [--disk-gib N] [--iso-sr LABEL_OR_UUID | --local-iso] [--disk-sr LABEL_OR_UUID] [--efi-helper | --ovmf-override FILENAME] [--yes]
-bash $script --import-xva <FILE|release|latest> [--name NAME] [--disk-sr LABEL_OR_UUID] [--efi-helper | --ovmf-override FILENAME] [--yes]
-bash $script --launcher-only [--yes]
-bash $script --firmware-only [--yes]
-bash $script --resume VM_UUID
-bash $script --finish VM_UUID
+./$script [--check] [--covenant 2G] [--iso-sr LABEL_OR_UUID | --local-iso] [VM options]
+./$script --xva <FILE|release|latest> [VM options]
+./$script --launcher-only [--yes]
+./$script --firmware-only [--yes]
+./$script --resume VM_UUID
+./$script --finish VM_UUID
+./$script --build [--gospel REF] [--heresy] [--excommunicate]  (workstation checkout)
 
 Default: stage the pinned Xen firmware and use one system disk. If the pool
 or loader lacks override support, use the read-only EFI helper disk instead.
---import-xva release  Download and boot the pinned, installed 2 GiB ZealOS appliance.
---import-xva FILE     Import that same verified XVA from a local file. No ISO required.
---import-xva latest   Use the newest published automated XVA and its GitHub SHA-256.
---disk-gib N     System disk in whole GiB, 1-$max_gib. Default $default_gib. Skips size prompt.
+--xva latest     Download and verify the newest published automated XVA.
+--xva release    Download and boot the fixed 2 GiB ZealOS appliance.
+--xva FILE       Verify a local file against the fixed digest or the latest GitHub release.
+--import-xva     Legacy alias. In FILE mode only the fixed digest is accepted.
+--covenant 2G   New ISO install only. Use 1-$max_gib whole GiB. Default $default_gib.
+--disk-gib N    Same disk setting in whole GiB. Explicit size skips the prompt.
+--gospel REF    Fresh ISO install only. Select a published ZealOS tag, branch or commit.
+
+VM options
+--name NAME          Name of the new VM.
+--disk-sr LABEL_OR_UUID   Destination for the system disk.
+--commandments N     Allocate 1-8 vCPUs. Default 1.
+--tithe 1G           Fixed memory, 1-16 GiB or 1024-16384 MiB. Default 1 GiB.
 --efi-helper     Force the stock firmware and 8 MiB helper disk.
 --ovmf-override FILENAME  Require this Xen OVMF file in $firmware_dir.
                           Only $tested_ovmf can be downloaded automatically.
@@ -71,23 +107,26 @@ or loader lacks override support, use the read-only EFI helper disk instead.
 --list-srs   Show pool ISO libraries and disk SRs by name and UUID.
 --check      Preview host, storage, release and boot method without staging or provisioning.
 --local-iso  Explicitly use/create /var/opt/zealous-iso on this host.
---yes        Approve provisioning and xe-toolstack-restart if needed.
+--amen, --yes, -y   Approve provisioning and xe-toolstack-restart if needed.
 --resume     Start this tool's fully configured VM on this host after interruption.
---finish     Only at the installer's reboot prompt. Halt, eject and cold boot.
+--finish     Only at the installer's reboot prompt. Always confirms before halting.
+
+Workstation builds
+--heresy           Allow local source changes. All integrity and boot checks still run.
+--excommunicate    Remove the staged ISO and raw disk after successful XVA validation.
 HELP
 }
-die() { echo "zealous: $*" >&2; exit 1; }
 uuid() { [[ $1 =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }
 confirm() {
     local reply
     [[ $yes == yes ]] && return
     read -r -p "$1 Type YES to proceed: " reply && [[ $reply == YES ]] || die 'Cancelled.'
 }
-cleanup() {
+repent() {
     if [[ -n $partial ]]; then rm -f -- "$partial"; fi
     if [[ -n $tmp ]]; then rm -rf -- "$tmp"; fi
 }
-trap cleanup EXIT
+trap repent EXIT
 set_mode() {
     [[ $mode == setup ]] || die 'Choose just one operation. See --help.'
     mode=$1
@@ -95,9 +134,23 @@ set_mode() {
 while (( $# )); do
     case $1 in
         -h|--help) usage; exit 0 ;;
-        --disk-gib) disk_gib=${2:?missing size in GiB}
-            valid_size "$disk_gib" || die "Use a whole number from 1 to $max_gib for --disk-gib."
+        --covenant|--disk-gib)
+            [[ -z $disk_gib ]] || die 'Choose only one disk size.'
+            disk_gib=${2:?missing size in GiB}
+            if [[ $1 == --covenant && $disk_gib =~ ^([1-9][0-9]{0,3})[Gg]([Ii][Bb])?$ ]]; then
+                disk_gib=${BASH_REMATCH[1]}
+            fi
+            valid_size "$disk_gib" || die "Use a whole number from 1 to $max_gib GiB for $1."
             shift ;;
+        --commandments)
+            [[ -z $vcpus && ${2-} =~ ^[1-8]$ ]] || die 'Specify --commandments once, with 1 to 8 vCPUs.'
+            vcpus=$2
+            shift ;;
+        --tithe)
+            [[ -z $memory ]] || die 'Specify --tithe only once.'
+            set_memory "${2:?missing RAM size}"
+            shift ;;
+        --heresy) die 'Host verification is mandatory. Use ./anoint --build --heresy in a workstation checkout.' ;;
         --efi-helper|--ovmf-override)
             [[ $boot == auto ]] || die 'Choose one boot method: --efi-helper or --ovmf-override.'
             if [[ $1 == --efi-helper ]]; then
@@ -108,13 +161,21 @@ while (( $# )); do
                 shift
             fi ;;
         --firmware-only) set_mode firmware ;;
-        --import-xva) set_mode xva; xva_file=${2:?missing XVA path, release or latest}; shift ;;
+        --xva|--import-xva)
+            set_mode xva
+            if [[ $1 == --xva ]]; then allow_rolling_file=yes; fi
+            xva_file=${2:?missing XVA path, release or latest}
+            shift ;;
         --launcher-only) set_mode launcher ;;
         --name) name=${2:?missing name}; named=yes; shift ;;
         --iso-sr) iso_sr=${2:?missing ISO SR}; shift ;;
         --disk-sr) disk_sr=${2:?missing disk SR}; shift ;;
+        --gospel)
+            [[ -z $gospel ]] || die 'Specify --gospel only once.'
+            gospel=${2:?missing ZealOS ref}
+            shift ;;
         --local-iso) local_iso=yes ;;
-        --yes) yes=yes ;;
+        --amen|--yes|-y) yes=yes ;;
         --check) set_mode check ;;
         --list-srs) set_mode list ;;
         --resume|--finish) set_mode "${1#--}"; vm=${2:?missing VM UUID}; shift ;;
@@ -122,9 +183,17 @@ while (( $# )); do
     esac
     shift
 done
-if [[ $mode != setup && $mode != check && -n $disk_gib ]]; then
-    die '--disk-gib applies only to a new VM or its preflight. Existing disks are never resized.'
+if [[ $mode != setup && $mode != check && -n $gospel ]]; then
+    die '--gospel selects an ISO for a fresh installation or preflight.'
 fi
+if [[ $mode != setup && $mode != check && -n $disk_gib ]]; then
+    die '--covenant and --disk-gib apply only to a fresh ISO install or its preflight.'
+fi
+if [[ $mode != setup && $mode != check && $mode != xva && ( -n $memory || -n $vcpus ) ]]; then
+    die '--commandments and --tithe apply only to new VMs or their preflight.'
+fi
+memory=${memory:-1GiB}
+vcpus=${vcpus:-1}
 if [[ $mode == xva ]]; then
     [[ -z $iso_sr && $local_iso == no ]] || die 'An XVA import does not use an ISO SR.'
     [[ $named == yes ]] || name='ZealOS Appliance'
@@ -134,7 +203,7 @@ if [[ $mode != setup && $mode != check && $mode != xva && $boot != auto ]]; then
     die 'Boot method options apply only to a new VM or its preflight. Resume and finish use the recorded layout.'
 fi
 if [[ $mode == firmware && ( $named == yes || -n $iso_sr || -n $disk_sr || $local_iso == yes ) ]]; then
-    die '--firmware-only accepts only --yes.'
+    die '--firmware-only accepts only --amen, --yes or -y.'
 fi
 [[ $EUID == 0 ]] || die 'Run on the chosen XCP-ng host as root.'
 [[ -r $inventory ]] || die 'Cannot locate XCP-ng inventory.'
@@ -413,7 +482,7 @@ if [[ $mode == launcher ]]; then
     fi
     echo "Host: $host_name ($host). No VM will be created or selected."
     echo 'This changes the host QEMU launch path and restarts the toolstack. Finish backups and exports first.'
-    confirm 'Install the Zealous launcher on this host and run xe-toolstack-restart?'
+    confirm 'Install the XVA-ngelical launcher on this host and run xe-toolstack-restart?'
     tmp=$(mktemp -d)
     prepare_dirs
     install_launcher
@@ -482,7 +551,7 @@ uuid "$disk_sr" && uuid "$(pbd "$disk_sr")" &&
 # the newest published automated build is incomplete or malformed.
 resolve_latest_xva() {
     local py selection tag
-    local releases='https://api.github.com/repos/closure-labs/zealous/releases?per_page=100'
+    local releases='https://api.github.com/repos/closure-labs/xva-ngelical/releases?per_page=100'
     py=$(command -v python3 || command -v python) || die 'Python 2.7 or 3 is required.'
     selection=$(fetch --max-time 60 --max-filesize 8388608 "$releases" | "$py" -c '
 from __future__ import print_function
@@ -514,7 +583,7 @@ try:
         sys.exit("Expected a single XVA in the newest automated release.")
     asset = assets[0]
     name, size, digest = asset["name"], asset["size"], asset["digest"]
-    url = "https://github.com/closure-labs/zealous/releases/download/" + tag + "/" + name
+    url = "https://github.com/closure-labs/xva-ngelical/releases/download/" + tag + "/" + name
     if (not re.match(r"^zealos-[0-9]+[.][0-9]+[.][0-9]+-xcp-ng-8[.]3[.]xva\Z", name)
             or asset["browser_download_url"] != url or asset["state"] != "uploaded"
             or type(size) is not int or not 0 < size < 1073741824
@@ -527,12 +596,19 @@ except (AttributeError, KeyError, TypeError, ValueError):
     read -r tag xva_url xva_size xva_sha <<< "$selection"
     echo "Automated XVA release: $tag"
 }
-# Verify a private copy so a later change to the input path cannot
-# substitute an unverified VM at import.
+# Resolve a local appliance by content, never its filename. The pinned
+# appliance also works offline. Only --xva can opt into a rolling digest.
 check_xva() {
-    [[ -f $1 && ! -L $1 && -r $1 && $(stat -c %s -- "$1") == "$xva_size" ]] ||
-        die 'Expected a readable regular XVA of the pinned size. Symlinks are not supported.'
-    [[ $(sha256sum < "$1" | cut -d' ' -f1) == "$xva_sha" ]] || die 'XVA SHA-256 mismatch.'
+    local bytes hash
+    [[ -f $1 && ! -L $1 && -r $1 ]] || die 'Expected a readable, regular XVA. No symlinks.'
+    bytes=$(stat -c %s -- "$1")
+    (( bytes > 0 && bytes < 1073741824 )) || die 'Invalid XVA size.'
+    hash=$(sha256sum < "$1" | cut -d' ' -f1)
+    if [[ ${2-} == discover && $allow_rolling_file == yes && $hash != "$xva_sha" ]]; then
+        preach 'Checking local XVA against the latest published automated release.'
+        resolve_latest_xva
+    fi
+    [[ $bytes == "$xva_size" && $hash == "$xva_sha" ]] || die 'XVA size or SHA-256 mismatch.'
 }
 stage_xva() {
     if remote_xva; then
@@ -541,6 +617,7 @@ stage_xva() {
     else
         cp --no-dereference -- "$xva_file" "$tmp/appliance.xva"
     fi
+    # Recheck the private copy against the exact digest shown at confirmation.
     check_xva "$tmp/appliance.xva"
     echo 'Verified XVA size and SHA-256.'
 }
@@ -591,7 +668,7 @@ if [[ $mode == xva ]]; then
     if remote_xva; then
         echo "XVA: $xva_url"
     else
-        check_xva "$xva_file"
+        check_xva "$xva_file" discover
         echo "XVA: $xva_file"
     fi
     echo "Installed appliance: $xva_size bytes, SHA-256: $xva_sha"
@@ -624,7 +701,12 @@ else
         [[ $iso_dir != / && -d $iso_dir && $iso_dir/ == "$(realpath -e "$base")/"* ]] || die 'Invalid ISO subdirectory.'
         [[ $local_iso == no || $iso_dir == /var/opt/zealous-iso ]] || die 'Unexpected local SR path.'
     fi
-    asset=$(fetch "$api" | "$py" "$root/efi/release.py")
+    if [[ -n $gospel ]]; then
+        asset=$("$py" "$root/efi/gospel.py" "$gospel" | "$py" "$root/efi/release.py") ||
+            die 'No verified ISO for --gospel.'
+    else
+        asset=$(fetch "$api" | "$py" "$root/efi/release.py")
+    fi
     read -r url digest size <<< "$asset"
     file=${url##*/}
     target=$iso_dir/$file
@@ -711,7 +793,13 @@ xe vm-param-set uuid="$vm" affinity="$host" HVM-boot-params:firmware=uefi HVM-bo
     platform:vga=std platform:videoram=16 platform:secureboot=false \
     name-description="ZealOS lab. Start only on $host_name. Keep $boot_layout, system 1 and DVD 2."
 xe vm-param-set uuid="$vm" platform:device-model=qemu-upstream-compat
-xe vm-memory-limits-set uuid="$vm" static-min=1GiB static-max=1GiB dynamic-min=1GiB dynamic-max=1GiB
+# XAPI requires startup vCPUs <= maximum at every step, even on a halted VM.
+previous_max=$(xe vm-param-get uuid="$vm" param-name=VCPUs-max)
+[[ $previous_max =~ ^[1-9][0-9]{0,4}$ ]] || die 'Could not read the new VM vCPU limit.'
+if (( vcpus > previous_max )); then xe vm-param-set uuid="$vm" VCPUs-max="$vcpus"; fi
+xe vm-param-set uuid="$vm" VCPUs-at-startup="$vcpus"
+if (( vcpus < previous_max )); then xe vm-param-set uuid="$vm" VCPUs-max="$vcpus"; fi
+xe vm-memory-limits-set uuid="$vm" static-min="$memory" static-max="$memory" dynamic-min="$memory" dynamic-max="$memory"
 disk() {
     xe vdi-create name-label="$name $1" sr-uuid="$disk_sr" type=user virtual-size="$2"
 }

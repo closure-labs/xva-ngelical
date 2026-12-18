@@ -21,7 +21,7 @@ printf "INSTALLATION_UUID='%s'\nPRODUCT_VERSION='8.3.0'\n" "$HOST_ID" > etc/xens
 printf 'ZealOS ISO test bytes\n' > asset
 digest=$(sha256sum asset | cut -d' ' -f1)
 cat > release <<JSON
-{"tag_name":"latest","assets":[
+{"tag_name":"latest","name":"Pre-Built ISOs [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]","draft":false,"prerelease":false,"assets":[
 {"name":"ZealOS-PublicDomain-BIOS-fixture.iso"},
 {"name":"$ISO","browser_download_url":"https://github.com/Zeal-Operating-System/ZealOS/releases/download/latest/$ISO","size":$(wc -c < asset),"digest":"sha256:$digest"}]}
 JSON
@@ -36,11 +36,11 @@ printf '\177ELF\0%s\0platform/ovmf-override\0' "$stock" > "$loader"
 chmod 0755 "$loader" "$edk"
 pinned=zealous-xen-20261117-3.fc45.fd
 target=$edk/$pinned
-export FIRMWARE_URL=https://github.com/closure-labs/zealous/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz
-export XVA_URL=https://github.com/closure-labs/zealous/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva
-export XVA_API='https://api.github.com/repos/closure-labs/zealous/releases?per_page=100'
+export FIRMWARE_URL=https://github.com/closure-labs/xva-ngelical/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz
+export XVA_URL=https://github.com/closure-labs/xva-ngelical/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva
+export XVA_API='https://api.github.com/repos/closure-labs/xva-ngelical/releases?per_page=100'
 auto_tag=xva-auto-$(printf '%064d' 42)
-export AUTO_URL=https://github.com/closure-labs/zealous/releases/download/$auto_tag/zealos-2.03.125-xcp-ng-8.3.xva
+export AUTO_URL=https://github.com/closure-labs/xva-ngelical/releases/download/$auto_tag/zealos-2.03.125-xcp-ng-8.3.xva
 printf 'Verified fixture\n' > "$pinned"
 truncate -s 4194304 "$pinned"
 tar -czf bundle -C "$LAB" "$pinned"
@@ -200,6 +200,7 @@ case $1 in
         case $param in
             power-state) cat "$LAB/power" ;;
             dom-id) echo 23 ;;
+            VCPUs-max) echo "${INITIAL_VCPUS:-1}" ;;
             name-label) echo ZealOS ;;
             platform)
                 if [[ -z $(arg param-key "$@") ]]; then
@@ -362,6 +363,25 @@ for bad in 0 -2 2041 1000000000000000000 2.5 02 4GiB '1+1' '1;exit'; do
     no_changes
 done
 if simulate --disk-gib 3 --finish "$VM_ID"; then fail 'size on finish'; fi
+for bad in 0G 02G 2M 2GB 1.5G 2041GiB '1+1' 'x[1]'; do
+    if simulate --amen --covenant "$bad"; then fail "invalid --covenant: $bad"; fi
+    no_changes
+done
+for bad in 0 9 02 2.5 '1+1' 'x[1]' '1;exit'; do
+    if simulate --amen --commandments "$bad"; then fail "invalid --commandments: $bad"; fi
+    no_changes
+done
+for bad in 0G 17G 01G 512MiB 16385M 1024K 1Gi 2.5G '1+1G' 'x[1]M'; do
+    if simulate -y --tithe "$bad"; then fail "invalid --tithe: $bad"; fi
+    no_changes
+done
+if simulate --check --disk-gib 2 --covenant 2G; then fail 'duplicate disk size'; fi
+if simulate --check --tithe 1G --tithe 2G; then fail 'duplicate RAM'; fi
+if simulate --check --commandments 1 --commandments 2; then fail 'duplicate CPUs'; fi
+if simulate --resume "$VM_ID" --tithe 2G; then fail 'RAM change on resume'; fi
+if simulate --launcher-only --commandments 2 --amen; then fail 'CPU change on launcher'; fi
+if simulate --heresy --xva latest --amen; then fail 'disabled verification on dom0'; fi
+grep -Fq 'verification is mandatory' output || fail 'missing mandatory verification explanation'
 if simulate --check --launcher-only; then fail 'conflicting modes'; fi
 no_changes
 # A pre-staged firmware file must be a simple basename. Reject symlinks,
@@ -437,6 +457,13 @@ grep -Fxq "firmware_archive_sha=$bundle_sha" project/setup.sh || fail 'archive f
 simulate --check --ovmf-override "$pinned" || fail 'pinned firmware preflight'
 if grep -Fq 'Warning: Custom firmware' output; then fail 'misidentified pinned firmware'; fi
 no_staging
+simulate --check --gospel latest || fail 'pinned ISO preflight'
+grep -Fq 'ZealOS release latest at aaaaaaaaaa' output || fail 'missing gospel revision'
+no_staging
+if simulate --gospel latest --xva latest; then fail 'accepted a source pin on XVA'; fi
+if simulate --gospel bad?ref --check; then fail 'invalid ref'; fi
+if simulate --gospel latest --gospel main --check; then fail 'duplicate --gospel'; fi
+no_staging
 simulate --check || fail 'automatic firmware preflight'
 grep -Fq "$pinned" output && grep -Fq 'No helper disk' output || fail 'firmware not the default'
 no_staging
@@ -500,13 +527,16 @@ if grep -Eq 'Zeal-Operating-System|^xe (sr-|pbd-|template-|vm-|vdi-|vbd-)' log; 
 no_changes
 staged
 inode=$(stat -c %i "$target")
-simulate --firmware-only --yes || fail 'repeated firmware-only'
+simulate --firmware-only --amen || fail 'repeated firmware-only'
 no_changes
 no_download
 [[ $(stat -c %i "$target") == "$inode" ]] || fail 'replaced matching firmware'
 rm "$target"
 simulate --check --disk-gib 2040 || fail 'VHD upper bound'
 grep -Fq 'System VDI: 2040 GiB' output || fail 'wrong preflight size'
+no_changes
+simulate --check --covenant 2040GiB --tithe 16G --commandments 8 || fail 'VM resource preflight'
+grep -Fq 'System VDI: 2040 GiB' output && grep -Fq '8 vCPU(s), 16GiB' output || fail 'missing resource preview'
 no_changes
 if ANSWER=$'\nNO' simulate; then fail 'cancel after default'; fi
 grep -Fq 'System VDI: 2 GiB' output || fail 'empty input did not accept default'
@@ -560,6 +590,9 @@ FILTER='other: false; platform_filter: true' ALSO=",$EXTRA_SR" \
 grep -Fq 'EFI helper fallback' output || fail 'silent pool fallback'
 no_download
 grep -Eq 'xe vdi-create .*system .*virtual-size=2GiB$' log || fail 'noninteractive default'
+grep -Fxq "xe vm-param-set uuid=$VM_ID VCPUs-at-startup=1" log || fail 'default CPU count'
+grep -Fxq "xe vm-memory-limits-set uuid=$VM_ID static-min=1GiB static-max=1GiB dynamic-min=1GiB dynamic-max=1GiB" log ||
+    fail 'default RAM'
 grep -Eq 'xe vdi-create .*helper .*virtual-size=8MiB$' log || fail 'fixed helper size'
 cmp asset "$MOUNT/$ISO" || fail 'ISO publication'
 [[ -f etc/zealous/vms/$VM_ID && ! -s etc/zealous/vms/$VM_ID ]] || fail 'missing opt-in marker'
@@ -580,6 +613,7 @@ grep -Fq 'platform:device-model=qemu-upstream-compat' log || fail 'wrong device 
 simulate --resume "$VM_ID" || fail 'resuming a running VM'
 if grep -Eq '(^curl|^xe (vm-install|vm-start|.*-create)|^xe-toolstack-restart)' log; then fail 'resume duplicated work'; fi
 if simulate --yes --finish "$VM_ID"; then fail 'finish accepted --yes alone'; fi
+if simulate --amen --finish "$VM_ID"; then fail 'finish accepted --amen alone'; fi
 [[ $(cat power) == running && ! -f empty ]] || fail 'unconfirmed power change'
 mv slot1 saved
 if ANSWER=YES simulate --finish "$VM_ID"; then fail 'accepted missing system disk'; fi
@@ -637,7 +671,11 @@ ANSWER=YES simulate --finish "$VM_ID" || fail 'default finish'
 [[ $(cat power) == running && -f empty && ! -e slot0 ]] || fail 'default disk boot'
 no_download
 rm slot1 slot2 empty
-simulate --yes || fail 'default reusing an existing image'
+INITIAL_VCPUS=4 simulate --amen --covenant 6G --tithe 2GiB --commandments 2 || fail 'custom resources on ISO install'
+grep -Eq 'xe vdi-create .*system .*virtual-size=6GiB$' log || fail 'wrong --covenant disk size'
+grep -Fxq "xe vm-memory-limits-set uuid=$VM_ID static-min=2GiB static-max=2GiB dynamic-min=2GiB dynamic-max=2GiB" log ||
+    fail 'custom RAM'
+[[ $(grep ' VCPUs-' log | cut -d' ' -f4) == $'VCPUs-at-startup=2\nVCPUs-max=2' ]] || fail 'reduced CPU count in unsafe order'
 no_download
 staged
 rm slot1 slot2 "$target"
@@ -745,6 +783,7 @@ for path in short.xva corrupt.xva missing.xva symlink.xva; do reject_xva "$path"
 reject_xva release --local-iso --yes
 reject_xva release --iso-sr "$ISO_SR" --yes
 reject_xva release --disk-gib 2 --yes
+reject_xva release --covenant 2G --amen
 reject_xva release --check --yes
 reject_xva release --launcher-only --yes
 XVA_ERROR=duplicate reject_xva release --yes
@@ -755,7 +794,7 @@ for why in short corrupt offline; do
     grep -Fq "$XVA_URL" log || fail 'missing pinned XVA request'
 done
 
-ANSWER=YES simulate --import-xva release --disk-sr 'Lab disks' || fail 'release import'
+ANSWER=YES simulate --xva release --disk-sr 'Lab disks' || fail 'release import'
 no_iso
 staged
 grep -Fq "$XVA_URL" log && grep -Fq "$FIRMWARE_URL" log || fail 'missing XVA or firmware download'
@@ -778,7 +817,7 @@ for why in multiple existing running readonly size shared extra media; do
     no_iso
     reset_import
 done
-XVA_ERROR=nodvd simulate --import-xva 'Local copy.xva' --name 'From archive' --disk-sr "$DISK_SR" --yes ||
+XVA_ERROR=nodvd simulate --xva 'Local copy.xva' --name 'From archive' --disk-sr "$DISK_SR" -y ||
     fail 'local import with missing DVD'
 no_iso
 if grep -q '^curl' log; then fail 'unexpected network request on local import'; fi
@@ -854,6 +893,23 @@ for invalid in bad/*; do
     if grep -Fq '/releases/download/' log; then fail "download after invalid metadata: $invalid"; fi
 done
 cp valid.json releases.json
+cp appliance.xva zealos.xva
+reject_xva zealos.xva --amen
+if grep -q '^curl' log; then fail 'legacy local file tried to resolve a rolling release'; fi
+for file in short.xva corrupt.xva symlink.xva missing.xva; do
+    if simulate --xva "$file" --amen; then fail "accepted unverified --xva file: $file"; fi
+    if grep -Eq '^xe (vm-import|vm-start|.*-set|.*-create)|^xe-toolstack-restart' log; then fail 'unverified local import'; fi
+done
+if XVA_ERROR=api simulate --xva zealos.xva --amen; then fail 'accepted file without GitHub digest'; fi
+if grep -q '^xe vm-import' log; then fail 'imported file after API failure'; fi
+simulate --xva zealos.xva --amen --tithe 1536M --commandments 4 || fail 'verified renamed rolling XVA'
+no_iso
+[[ $(grep -Fc "$XVA_API" log) == 1 && $(grep -c '^curl' log) == 1 ]] || fail 'local rolling import downloaded a file or re-resolved digest'
+grep -Fxq "xe vm-memory-limits-set uuid=$VM_ID static-min=1536MiB static-max=1536MiB dynamic-min=1536MiB dynamic-max=1536MiB" log ||
+    fail 'custom XVA RAM'
+[[ $(grep ' VCPUs-' log | cut -d' ' -f4) == $'VCPUs-max=4\nVCPUs-at-startup=4' ]] || fail 'increased CPU count in unsafe order'
+grep -q '^xe vm-import ' log && [[ $(cat power) == running ]] || fail 'verified local rolling XVA did not boot'
+reset_import
 XVA_ERROR=api reject_xva latest --yes
 ANSWER=NO reject_xva latest
 grep -Fq "$auto_tag" output && grep -Fq "$xva_sha" output || fail 'missing pre-confirmation release and digest'
@@ -862,7 +918,7 @@ for why in short corrupt offline; do
     XVA_ERROR=$why reject_xva latest --yes
     grep -Fq "$AUTO_URL" log || fail 'missing automated XVA request'
 done
-ANSWER=YES simulate --import-xva latest --disk-sr 'Lab disks' || fail 'automated XVA import'
+ANSWER=YES simulate --xva latest --disk-sr 'Lab disks' || fail 'automated XVA import'
 no_iso
 [[ $(grep -Fc "$XVA_API" log) == 1 && $(grep -Fc "$AUTO_URL" log) == 1 ]] || fail 'unexpected XVA requests'
 grep -Fq -- "--max-filesize $xva_size $AUTO_URL" log || fail 'incorrect automated download size'

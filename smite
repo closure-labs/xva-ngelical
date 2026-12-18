@@ -1,0 +1,11 @@
+#!/bin/bash
+# Discard only the two authenticated staging files of a completed Packer build.
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ $# != 1 || $1 != --cache ]]; then
+    echo 'Usage: ./smite --cache' >&2
+    echo 'Remove the verified installer ISO and raw disk. Keep the XVA and evidence.' >&2
+    [[ ${1-} == --help ]] && exit 0
+    exit 2
+fi
+exec python3 tools/appliance.py clean

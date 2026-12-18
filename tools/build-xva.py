@@ -53,10 +53,16 @@ def encode(value):
     return el
 
 
+def project(release):
+    # Both published 2.03.122 images use this original UUID namespace and
+    # description. Byte-for-byte verification depends on preserving them.
+    return 'Zealous' if release == '2.03.122' else 'XVA-ngelical'
+
+
 def record(release, kind, ref, **fields):
     # These identity placeholders are generated independently of the source
     # host. Import with preserve=false to assign fresh identities.
-    seed = f'https://github.com/closure-labs/zealous#xva/{release}/{kind}/{ref}'
+    seed = f'https://github.com/closure-labs/{project(release).lower()}#xva/{release}/{kind}/{ref}'
     snapshot = dict(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, seed)),
                     allowed_operations=[], current_operations={}, other_config={})
     snapshot.update(fields)
@@ -71,7 +77,7 @@ def metadata(release=VERSION):
                    build_number='8.3.0', xapi_major='26', xapi_minor='1', export_vsn='2')
     vm = record(
         release, 'VM', VM, name_label='ZealOS Appliance',
-        name_description=f'ZealOS {release}. Prepare the Zealous AHCI launcher and Xen firmware before starting.',
+        name_description=f'ZealOS {release}. Prepare the {project(release)} AHCI launcher and Xen firmware before starting.',
         power_state='Halted', user_version='1', is_a_template=False, is_default_template=False,
         suspend_VDI=NULL, resident_on=NULL, scheduled_to_be_resident_on=NULL, affinity=NULL,
         memory_overhead='0', memory_target=str(GIB), memory_static_max=str(GIB),

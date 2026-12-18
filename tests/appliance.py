@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -88,6 +89,88 @@ class BuildTests(unittest.TestCase):
                         dict(digest=None), dict(size=0)]:
             with self.assertRaises(subprocess.CalledProcessError):
                 build.source(dict(RELEASE, assets=[dict(RELEASE['assets'][0], **changes)]))
+
+    def test_saved_release(self):
+        saved = self.work.parent / 'release.json'
+        saved.write_text(json.dumps(RELEASE))
+        for key in ('XVA_NGELICAL_RELEASE_JSON', 'ZEALOUS_RELEASE_JSON'):
+            with patch.dict(os.environ, {key: str(saved)}, clear=True):
+                self.assertEqual(build.resolve()['iso_sha256'], SHA)
+        with patch.dict(os.environ, XVA_NGELICAL_RELEASE_JSON=str(saved),
+                        ZEALOUS_RELEASE_JSON='other.json'), self.assertRaises(ValueError):
+            build.resolve()
+
+    def test_cleanup_gate(self):
+        with patch.object(sys, 'argv', ['appliance.py', 'validate', '--excommunicate']), \
+             patch.object(build, 'validate', side_effect=ValueError) as validate, \
+             patch.object(build, 'clean') as clean:
+            with self.assertRaises(ValueError):
+                build.main()
+            clean.assert_not_called()
+            validate.side_effect = None
+            build.main()
+            clean.assert_called_once()
+
+    def test_clean_only_verified_staging_files(self):
+        self.work.mkdir(mode=0o700)
+        build.DIST.mkdir()
+        build.EVIDENCE.mkdir()
+        for name in ('install-live', 'install-copy', 'install-complete', 'test-desktop', 'test-drives'):
+            (build.EVIDENCE / (name + '.png')).write_bytes(b'capture')
+        installed = self.work / 'installed.json'
+        iso = self.work / 'installer.iso'
+        iso.write_bytes(ISO)
+        build.DISK.write_bytes(b'fixture')
+        for path in (iso, build.DISK):
+            path.chmod(0o400)
+        info = dict(build.source(RELEASE), version='2.03.122', disk_sha256=build.digest(build.DISK))
+        image = build.DIST / 'zealos-2.03.122-xcp-ng-8.3.xva'
+        image.write_bytes(b'completed')
+        manifest = dict(info, verified=True, xva_bytes=image.stat().st_size,
+                        xva_sha256=build.digest(image), limine='12.11.3')
+        (build.DIST / 'BUILD.json').write_text(json.dumps(manifest))
+        (build.DIST / 'NOTICES.txt').write_text('LICENSE')
+        sums = ''.join(f'{build.digest(p)}  {p.name}\n' for p in build.DIST.iterdir())
+        (build.DIST / 'SHA256SUMS').write_text(sums)
+        with patch.object(build, 'RAW_SIZE', len(b'fixture')), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ValueError):
+                build.clean()
+            installed.write_text(json.dumps(dict(info, version='2.00.1')))
+            with self.assertRaises(ValueError):
+                build.clean()
+            installed.write_text(json.dumps(info))
+            other = self.work / 'unrelated.vhd'
+            other.touch()
+            with self.assertRaises(ValueError):
+                build.clean()
+            other.unlink()
+            backup = build.DISK.rename(self.work.parent / 'preserve.img')
+            build.DISK.symlink_to(backup)
+            with self.assertRaises(ValueError):
+                build.clean()
+            build.DISK.unlink()
+            build.DISK.hardlink_to(backup)
+            with self.assertRaises(ValueError):
+                build.clean()
+            build.DISK.unlink()
+            build.DISK.write_bytes(b'changed')
+            build.DISK.chmod(0o400)
+            with self.assertRaises(ValueError):
+                build.clean()
+            self.assertEqual(iso.read_bytes(), ISO)
+            self.assertEqual(backup.read_bytes(), b'fixture')
+            backup.replace(build.DISK)
+            image.write_bytes(b'corrupt')
+            with self.assertRaises(ValueError):
+                build.clean()
+            image.write_bytes(b'completed')
+            self.assertEqual(iso.read_bytes(), ISO)
+            self.assertEqual(build.DISK.read_bytes(), b'fixture')
+            build.clean()
+            build.clean()
+        self.assertEqual(set(self.work.iterdir()), {installed, build.DIST, build.EVIDENCE})
+        self.assertEqual(image.read_bytes(), b'completed')
+        self.assertEqual(len(list(build.EVIDENCE.iterdir())), 5)
 
     def test_version(self):
         with patch.object(build, 'raw', return_value='sys_os_version = 2.04; sys_os_version_sub=998;'):

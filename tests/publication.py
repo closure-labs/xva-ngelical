@@ -13,6 +13,8 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 tools = Path(__file__).resolve().parents[1] / 'tools'
 sys.path.insert(0, str(tools))
+from appliance import digest
+
 spec = importlib.util.spec_from_file_location('publisher', tools / 'publish-xva.py')
 pub = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pub)
@@ -30,7 +32,7 @@ class PublicationTests(unittest.TestCase):
         self.image.write_bytes(b'XVA fixture')
         (self.folder / 'NOTICES.txt').write_text('Notices')
         self.build = dict(version='2.03.122', limine='12.11.3', source_commit=SOURCE,
-                          iso_sha256=ISO, disk_sha256='d' * 64, xva_sha256=pub.digest(self.image),
+                          iso_sha256=ISO, disk_sha256='d' * 64, xva_sha256=digest(self.image),
                           xva_bytes=self.image.stat().st_size, verified=True)
         self.write_manifest()
         self.remote, self.refs, self.writes, self.upstream = [], [], [], []
@@ -45,7 +47,7 @@ class PublicationTests(unittest.TestCase):
         manifest = self.folder / 'BUILD.json'
         manifest.write_text(json.dumps(dict(self.build, **overrides)))
         sums = (self.folder / 'SHA256SUMS')
-        sums.write_text(''.join(f'{pub.digest(f)}  {f.name}\n' for f in
+        sums.write_text(''.join(f'{digest(f)}  {f.name}\n' for f in
                                 (self.image, self.folder / 'NOTICES.txt', manifest)))
 
     def fake_gh(self, *args, cwd=None):
@@ -69,11 +71,13 @@ class PublicationTests(unittest.TestCase):
                                          '--target', COMMIT, '--title'))
             title, flag, notes = args[-3:]
             self.assertEqual(flag, '--notes')
-            for text in ('#latest-automated-xva', 'XVA.md', 'QEMU/Q35', 'xe-toolstack-restart', ISO):
+            self.assertEqual(pub.REPO, 'closure-labs/xva-ngelical')
+            for text in (pub.WEB + '#latest-automated-xva', './anoint --xva latest', 'XVA.md',
+                         'QEMU/Q35', 'xe-toolstack-restart', ISO):
                 self.assertIn(text, notes)
             self.writes.append('create')
             assets = [dict(name=n, state='uploaded', size=(cwd / n).stat().st_size,
-                           digest='sha256:' + pub.digest(cwd / n)) for n in names]
+                           digest='sha256:' + digest(cwd / n)) for n in names]
             release = dict(id=42, draft=True, prerelease=False, target_commitish=COMMIT,
                            name=title, tag_name=TAG, assets=assets, body=notes)
             self.remote.append(release)

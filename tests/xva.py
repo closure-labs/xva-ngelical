@@ -28,6 +28,7 @@ class ApplianceTests(unittest.TestCase):
                          '2eda3136d84a8123f6a8404de203f51d43b972f5cdfb522e26fb4339d361ffaa')
         self.assertEqual(builder.metadata(), builder.metadata('2.03.122'))
         self.assertIn(b'ZealOS 2.04.1.', builder.metadata('2.04.1'))
+        self.assertIn(b'XVA-ngelical AHCI launcher', builder.metadata('2.04.1'))
         for value in ('2.03', 'x', '1.2.3', '2.03.122/', '2.03.122\n'):
             with self.subTest(version=value), self.assertRaises(ValueError):
                 builder.metadata(value)

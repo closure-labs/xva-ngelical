@@ -1,0 +1,15 @@
+*
+!anoint
+!smite
+!temple.pkr.hcl
+!tools/
+!tools/*.py
+!tools/ordain.sh
+!efi/
+!efi/release.py
+!efi/gospel.py
+**/__pycache__/
+*.iso
+*.img
+*.qcow2
+*.xva

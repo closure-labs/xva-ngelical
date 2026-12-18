@@ -5,16 +5,14 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 
-from appliance import NUMBER, PROJECT, digest, require, source
+from appliance import PROJECT, SHA, inspect_files, require, source
 
-REPO = 'closure-labs/zealous'
+REPO = 'closure-labs/xva-ngelical'
 WEB = f'https://github.com/{REPO}'
 RELEASES = f'repos/{REPO}/releases'
-SHA = r'[0-9a-f]{64}'
 
 
 def gh(*args, cwd=None):
@@ -24,35 +22,6 @@ def gh(*args, cwd=None):
 
 def api(path, *args):
     return json.loads(gh('api', path, *args))
-
-
-def inspect_files(directory, iso):
-    # Treat the entire artifact as data. Never run its contents or follow paths
-    # supplied by its manifest or checksum file.
-    require(directory.resolve(strict=True) == directory.absolute() and directory.is_dir(),
-            'Expected an ordinary release directory')
-    files = {}
-    for path in directory.iterdir():
-        details = path.lstat()
-        limit = 1 << 30 if path.suffix == '.xva' else 8 << 20
-        require(stat.S_ISREG(details.st_mode) and details.st_nlink == 1 and
-                0 < details.st_size < limit, 'Invalid release file type or size')
-        files[path.name] = (details.st_size, digest(path))
-    require(len(files) == 4 and {'BUILD.json', 'NOTICES.txt', 'SHA256SUMS'} <= files.keys(),
-            'Expected exactly four release files')
-    build = json.loads((directory / 'BUILD.json').read_bytes())
-    require(build['verified'] is True and build['iso_sha256'] == iso and
-            re.fullmatch(NUMBER, build['version']) and re.fullmatch(NUMBER, build['limine']) and
-            re.fullmatch('[0-9a-f]{40}', build['source_commit']) and
-            re.fullmatch(SHA, build['disk_sha256']), 'Invalid build metadata')
-    image = f"zealos-{build['version']}-xcp-ng-8.3.xva"
-    require(type(build['xva_bytes']) is int and
-            files.get(image) == (build['xva_bytes'], build['xva_sha256']),
-            'XVA filename, size or SHA-256 mismatch')
-    expected = [f'{sha}  {name}' for name, (_, sha) in files.items() if name != 'SHA256SUMS']
-    actual = (directory / 'SHA256SUMS').read_text(encoding='ascii').splitlines()
-    require(sorted(actual) == sorted(expected), 'Incorrect SHA256SUMS')
-    return build, files
 
 
 def upstream(build):
@@ -96,7 +65,7 @@ def publish(directory, iso):
     title = f"ZealOS {build['version']} for XCP-ng 8.3 ({iso[:12]})"
     notes = f"""[Deploy this XVA]({WEB}#latest-automated-xva) · [XVA guide]({WEB}/blob/main/XVA.md) · [Build run]({WEB}/actions/runs/{run})
 
-You must run setup on the target host to import and start this VM. It requires the Zealous AHCI launcher and Xen OVMF firmware or the EFI helper fallback. The first launcher installation runs `xe-toolstack-restart`, briefly interrupting management access.
+Run `./anoint --xva latest` on the target host to import the newest validated build, or see the guide for a fixed release. The VM requires the XVA-ngelical AHCI launcher and Xen OVMF firmware or the EFI helper fallback. The first launcher installation runs `xe-toolstack-restart`, briefly interrupting management access.
 
 The build job tested disk boot locally in QEMU/Q35 with the DVD empty. Verify boot in XO after importing on XCP-ng.
 

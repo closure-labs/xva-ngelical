@@ -12,6 +12,7 @@ agent/dist/
 
 # Packer appliance build and development artifacts
 /zealous-build/
+/xva-ngelical-build/
 /packer_cache/
 *.xva
 *.iso

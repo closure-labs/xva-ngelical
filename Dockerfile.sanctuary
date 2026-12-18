@@ -1,0 +1,19 @@
+# Disposable x86-64 Packer workstation. No Xen host or KVM device required.
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates curl python3 qemu-system-x86 qemu-utils ovmf libxxhash0 unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL --proto '=https' --retry 3 https://releases.hashicorp.com/packer/1.15.3/packer_1.15.3_linux_amd64.zip -o /tmp/packer.zip \
+    && echo '9ed712c9a8f223c7985d7d21c6b65744bf1c66b8aca333232b96f5ae3fd9c90d  /tmp/packer.zip' | sha256sum -c - \
+    && unzip -q /tmp/packer.zip packer -d /usr/local/bin \
+    && rm /tmp/packer.zip \
+    && install -d -o ubuntu -g ubuntu /home/ubuntu/monastery
+ENV CHECKPOINT_DISABLE=1
+WORKDIR /home/ubuntu/monastery
+COPY anoint smite temple.pkr.hcl ./
+COPY tools/ tools/
+COPY efi/ efi/
+USER ubuntu
+RUN ./anoint --build --help && packer validate temple.pkr.hcl
+ENTRYPOINT ["./anoint", "--build"]
+CMD ["--excommunicate"]
