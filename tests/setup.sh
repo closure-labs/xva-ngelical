@@ -7,7 +7,7 @@ export LAB
 LAB=$(mktemp -d /tmp/zealous-test.XXXXXXXX)
 trap 'rm -rf -- "$LAB"' EXIT
 cd "$LAB"
-mkdir -p bin etc/xenopsd.conf.d usr/{local/sbin,lib64/xen/bin,bin,share/edk2} run/sr-mount tmp var/opt
+mkdir -p bin etc/xenopsd.conf.d usr/{local/sbin,lib64/xen/bin,libexec/xen/bin,bin,share/edk2} run/sr-mount tmp var/opt
 export PATH="$LAB/bin:/usr/bin:/bin" TMPDIR="$LAB/tmp"
 
 id_for() { printf '00000000-0000-4000-8000-%012d' "$1"; }
@@ -26,6 +26,23 @@ cat > release <<JSON
 {"name":"$ISO","browser_download_url":"https://github.com/Zeal-Operating-System/ZealOS/releases/download/latest/$ISO","size":$(wc -c < asset),"digest":"sha256:$digest"}]}
 JSON
 
+# Emulate the packaged XCP-ng loader's two embedded strings. Keep stock
+# firmware separate from the freshly extracted, pinned test image.
+loader=usr/libexec/xen/bin/xenguest
+edk=$LAB/usr/share/edk2
+stock=$edk/OVMF-release.fd
+printf 'Stock firmware\n' > "$stock"
+printf '\177ELF\0%s\0platform/ovmf-override\0' "$stock" > "$loader"
+chmod 0755 "$loader" "$edk"
+pinned=zealous-xen-20261117-3.fc45.fd
+target=$edk/$pinned
+export FIRMWARE_URL=https://github.com/closure-labs/zealous/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz
+printf 'Verified fixture\n' > "$pinned"
+truncate -s 4194304 "$pinned"
+tar -czf bundle -C "$LAB" "$pinned"
+image_sha=$(sha256sum "$pinned" | cut -d' ' -f1)
+bundle_sha=$(sha256sum bundle | cut -d' ' -f1)
+
 cat > bin/curl <<'MOCK'
 #!/bin/bash
 set -eu
@@ -37,6 +54,12 @@ while (( $# )); do
         -o|--output) shift; dest=$1 ;;
         https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest) src=release ;;
         https://github.com/Zeal-Operating-System/ZealOS/releases/download/latest/"$ISO") src=asset ;;
+        "$FIRMWARE_URL")
+            case ${DOWNLOAD:-ok} in
+                offline) exit 22 ;;
+                changed) src=changed-bundle ;;
+                *) src=bundle ;;
+            esac ;;
     esac
     shift
 done
@@ -189,10 +212,25 @@ MOCK
 cat > bin/stat <<'MOCK'
 #!/bin/bash
 set -eu
+if [[ $1 == -c && $2 == '%u:%h:%a' && $3 == "$LAB/usr/share/edk2" ]]; then
+    exec /usr/bin/stat -c "${FW_DIR_UID:-0}:%h:%a" "$3"
+fi
 if [[ $1 == -c && $2 == '%u:%h:%a' && $3 == "$LAB/usr/share/edk2/"* ]]; then
     exec /usr/bin/stat -c "${FW_UID:-0}:%h:%a" "$3"
 fi
 exec /usr/bin/stat "$@"
+MOCK
+cat > bin/ln <<'MOCK'
+#!/bin/bash
+if [[ ${RACE:-} == yes && ${!#} == "$LAB/usr/share/edk2/"* ]]; then
+    printf 'appeared during download' > "${!#}"
+fi
+exec /usr/bin/ln "$@"
+MOCK
+cat > bin/tar <<'MOCK'
+#!/bin/bash
+echo "tar $*" >> "$LAB/log"
+exec /usr/bin/tar "$@"
 MOCK
 printf '#!/bin/bash\necho "ich9-ahci"\n' > usr/lib64/xen/bin/qemu-system-i386
 chmod +x bin/* usr/bin/* usr/lib64/xen/bin/*
@@ -211,12 +249,28 @@ no_changes() {
         fail 'unexpected host or VM write'
     fi
     [[ ! -e $MOUNT/$ISO && ! -e etc/zealous ]] || fail 'unexpected storage or launcher changes'
+    if compgen -G "$edk/.zealous.*" >/dev/null; then fail 'left firmware staging files'; fi
+    [[ $(cat "$stock") == 'Stock firmware' ]] || fail 'changed stock firmware'
+}
+no_download() {
+    if grep -Fq "$FIRMWARE_URL" log; then fail 'unexpected firmware download'; fi
+}
+no_staging() {
+    no_download
+    no_changes
+    [[ ! -e $target && ! -L $target ]] || fail 'unexpected firmware staging'
+}
+staged() {
+    [[ ! -L $target && $(stat -c '%a:%h' "$target") == 644:1 ]] || fail 'wrong firmware publication mode'
+    cmp "$pinned" "$target" || fail 'wrong staged image'
+    if compgen -G "$edk/.zealous.*" >/dev/null; then fail 'temporary firmware files remain'; fi
 }
 
 mkdir project
 cp -R "$root/host" "$root/efi" project/
 sed -e "s|/etc/|$LAB/etc/|g" -e "s|/usr/local/|$LAB/usr/local/|g" \
     -e "s|/usr/lib64/xen/|$LAB/usr/lib64/xen/|g" \
+    -e "s|/usr/libexec/xen/|$LAB/usr/libexec/xen/|g" \
     -e "s|/usr/bin/xenstore-read|$LAB/usr/bin/xenstore-read|g" \
     -e "s|/usr/share/edk2|$LAB/usr/share/edk2|g" \
     -e "s|/run/sr-mount/|$LAB/run/sr-mount/|g" \
@@ -263,32 +317,124 @@ for setting in true '' unknown failure 'platform_filter: true; unrelated: false'
     no_changes
 done
 if simulate --launcher-only --yes --ovmf-override "$fw"; then fail 'firmware on launcher-only'; fi
-no_changes
+if simulate --efi-helper --ovmf-override "$fw" --yes; then fail 'contradictory boot choices'; fi
+if simulate --ovmf-override "$fw" --efi-helper --yes; then fail 'contradictory boot choices reversed'; fi
+if simulate --efi-helper --firmware-only --yes; then fail 'helper on firmware-only'; fi
+if simulate --launcher-only --firmware-only --yes; then fail 'combined host modes'; fi
+if simulate --firmware-only --local-iso --yes; then fail 'storage option on firmware-only'; fi
+if simulate --firmware-only --name Guest --yes; then fail 'VM option on firmware-only'; fi
+no_staging
 simulate --check --ovmf-override "$fw" || fail 'firmware preflight'
 grep -Fq "$fw_sha" output && grep -Fq 'No helper disk' output || fail 'missing firmware details'
 grep -Fq 'Warning: Custom firmware' output || fail 'missing custom firmware warning'
 no_changes
 # Verify that the documented filename enforces the exact documented digest.
-pinned=zealous-xen-20261117-3.fc45.fd
 pin=2ad8e592474423bc13054d4204827e7167a7af05a8492f06062b340a99e4b8da
-cp "$firmware" "usr/share/edk2/$pinned"
+cp "$firmware" "$target"
 if simulate --check --ovmf-override "$pinned"; then fail 'accepted a mismatched firmware digest'; fi
 grep -Fq "SHA-256 mismatch for $pinned" output || fail 'missing firmware digest error'
 no_changes
-sed -i.bak "s/^tested_ovmf_sha=$pin$/tested_ovmf_sha=$fw_sha/" project/setup.sh
+if simulate --yes; then fail 'default accepted conflicting firmware'; fi
+cmp "$firmware" "$target" || fail 'conflicting file changed'
+no_download
+no_changes
+simulate --check --efi-helper || fail 'explicit helper still checked the firmware image'
+grep -Fq 'Read-only UEFI helper' output || fail 'explicit helper ignored'
+no_download
+no_changes
+rm "$target"
+ln -s nowhere "$target"
+if simulate --yes; then fail 'default accepted a dangling symlink'; fi
+[[ -L $target ]] || fail 'dangling symlink replaced'
+no_download
+rm "$target"
+no_changes
+
+# Pin the disposable copy to real, locally generated tar and firmware data.
+sed -i -E -e "s/^tested_ovmf_sha=$pin$/tested_ovmf_sha=$image_sha/" \
+    -e "s/^firmware_archive_sha=[0-9a-f]{64}$/firmware_archive_sha=$bundle_sha/" project/setup.sh
+grep -Fxq "tested_ovmf_sha=$image_sha" project/setup.sh || fail 'image fixture pin'
+grep -Fxq "firmware_archive_sha=$bundle_sha" project/setup.sh || fail 'archive fixture pin'
 simulate --check --ovmf-override "$pinned" || fail 'pinned firmware preflight'
 if grep -Fq 'Warning: Custom firmware' output; then fail 'misidentified pinned firmware'; fi
+no_staging
+simulate --check || fail 'automatic firmware preflight'
+grep -Fq "$pinned" output && grep -Fq 'No helper disk' output || fail 'firmware not the default'
+no_staging
+if ANSWER=NO simulate --firmware-only; then fail 'unconfirmed firmware-only'; fi
+no_staging
+for setting in '' unknown failure 'other_platform_filter: false' 'platform_filter: false; platform_filter: true'; do
+    if FILTER=$setting simulate --yes; then fail 'guessed support after an ambiguous pool query'; fi
+    no_staging
+done
+if FILTER=true simulate --firmware-only --yes; then fail 'staged on a filtered pool'; fi
+no_staging
+for missing in "$loader" "$stock"; do
+    mv "$missing" absent
+    if simulate --yes; then fail 'missing common UEFI prerequisite'; fi
+    mv absent "$missing"
+    no_staging
+done
+cp "$loader" full-loader
+for only in "$stock" 'platform/ovmf-override'; do
+    printf '%s\n' "$only" > "$loader"
+    simulate --check || fail 'unsupported loader preflight'
+    grep -Fq 'EFI helper fallback' output || fail 'missing loader fallback explanation'
+    no_staging
+    if simulate --ovmf-override "$fw" --yes; then fail 'ignored unsupported explicit override'; fi
+    no_staging
+done
+cp full-loader "$loader"
+if FW_DIR_UID=1234 simulate --yes; then fail 'untrusted directory owner'; fi
+no_staging
+chmod 0775 "$edk"
+if simulate --yes; then fail 'writable firmware directory'; fi
+chmod 0755 "$edk"
+no_staging
+
+# Fail closed on network errors, a changed archive containing the right
+# image, and a matching archive digest with a wrong firmware digest.
+tar -czf changed-bundle "$pinned" asset
+for reason in offline changed; do
+    if DOWNLOAD=$reason simulate --yes; then fail "ignored $reason firmware"; fi
+    grep -Fq "$FIRMWARE_URL" log || fail 'missing firmware request'
+    if grep -q '^tar ' log; then fail 'opened an unverified archive'; fi
+    no_changes
+    [[ ! -e $target ]] || fail 'published a failed download'
+done
+sed -i.bak "s/^tested_ovmf_sha=$image_sha$/tested_ovmf_sha=$pin/" project/setup.sh
+if simulate --yes; then fail 'ignored inner image mismatch'; fi
+grep -q '^tar ' log || fail 'did not reach inner image check'
+[[ ! -e $target ]] || fail 'published an invalid image'
 mv project/setup.sh.bak project/setup.sh
 no_changes
+if RACE=yes simulate --yes; then fail 'overwrote a concurrent file'; fi
+[[ $(cat "$target") == 'appeared during download' ]] || fail 'lost a concurrent file'
+rm "$target"
+no_changes
+
+# Preparing an additional host should have no launcher, ISO or VM side effects.
+ANSWER=YES simulate --firmware-only || fail 'isolated firmware staging'
+grep -Fq "$FIRMWARE_URL" log || fail 'wrong release URL'
+if grep -Eq 'Zeal-Operating-System|^xe (sr-|pbd-|template-|vm-|vdi-|vbd-)' log; then fail 'firmware-only queried unrelated resources'; fi
+[[ ! -e usr/local/sbin/zealous-qemu-wrapper && ! -e etc/xenopsd.conf.d/90-zealous.conf ]] || fail 'firmware-only installed launcher'
+no_changes
+staged
+inode=$(stat -c %i "$target")
+simulate --firmware-only --yes || fail 'repeated firmware-only'
+no_changes
+no_download
+[[ $(stat -c %i "$target") == "$inode" ]] || fail 'replaced matching firmware'
+rm "$target"
 simulate --check --disk-gib 2040 || fail 'VHD upper bound'
 grep -Fq 'System VDI: 2040 GiB' output || fail 'wrong preflight size'
 no_changes
 if ANSWER=$'\nNO' simulate; then fail 'cancel after default'; fi
 grep -Fq 'System VDI: 2 GiB' output || fail 'empty input did not accept default'
-no_changes
+no_staging
 if ANSWER=$'0\nabc\n1\nNO' simulate; then fail 'cancel after retry'; fi
 grep -Fq 'System VDI: 1 GiB' output || fail 'size retry'
-no_changes
+no_staging
 if ANSWER=NO simulate --launcher-only; then fail 'unconfirmed launcher'; fi
 no_changes
 simulate --list-srs || fail 'listing SRs'
@@ -317,11 +463,11 @@ grep -Fq 'Multiple attached' output || fail 'missing ambiguous SR error'
 no_changes
 if simulate --yes --iso-sr "$TOOLS_SR"; then fail 'accepted guest tools SR'; fi
 no_changes
-if MOUNT_OPTS=ro simulate --yes; then fail 'read-only ISO storage'; fi
+if MOUNT_OPTS=ro simulate --efi-helper --yes; then fail 'read-only ISO storage'; fi
 grep -Fq 'Cannot write' output || fail 'missing read-only SR error'
 no_changes
 printf 'ZealOS ISO fake bytes\n' > asset
-if simulate --yes; then fail 'corrupted ISO'; fi
+if simulate --efi-helper --yes; then fail 'corrupted ISO'; fi
 grep -Fq 'mismatch' output || fail 'missing digest error'
 no_changes
 printf 'ZealOS ISO test bytes\n' > asset
@@ -330,7 +476,10 @@ if simulate --yes; then fail 'accepted existing ISO with a different checksum'; 
 [[ $(cat "$MOUNT/$ISO") == 'other content' ]] || fail 'existing ISO overwritten'
 rm "$MOUNT/$ISO"
 no_changes
-ALSO=",$EXTRA_SR" simulate --yes --iso-sr "$ISO_SR" --disk-sr "$DISK_SR" || fail 'explicit selection'
+FILTER='other: false; platform_filter: true' ALSO=",$EXTRA_SR" \
+    simulate --yes --iso-sr "$ISO_SR" --disk-sr "$DISK_SR" || fail 'filtered pool fallback'
+grep -Fq 'EFI helper fallback' output || fail 'silent pool fallback'
+no_download
 grep -Eq 'xe vdi-create .*system .*virtual-size=2GiB$' log || fail 'noninteractive default'
 grep -Eq 'xe vdi-create .*helper .*virtual-size=8MiB$' log || fail 'fixed helper size'
 cmp asset "$MOUNT/$ISO" || fail 'ISO publication'
@@ -343,7 +492,7 @@ grep -Fq "https://192.0.2.1/#/vm/$VM_ID/console" output || fail 'VM console link
 grep -Fq "setup.sh --finish $VM_ID" output || fail 'missing installer instructions'
 grep -Fq "vdi-uuid=$BOOT_VDI device=0 type=Disk mode=RO" log || fail 'helper mapping'
 [[ ! -s override && $(cat "etc/zealous/$VM_ID.devices") == "$HOST_ID $(cat slot0) $(cat slot1) $(cat slot2)" ]] ||
-    fail 'unexpected change to default helper setup'
+    fail 'unexpected change to fallback helper setup'
 grep -Fq "vdi-uuid=$OS_VDI device=1 type=Disk mode=RW" log || fail 'system mapping'
 grep -Fq "vdi-uuid=$ISO_VDI device=2 type=CD mode=RO" log || fail 'DVD mapping'
 grep -Fq 'platform:device-model=qemu-upstream-compat' log || fail 'wrong device model'
@@ -365,7 +514,9 @@ if grep -q 'vm-shutdown' log; then fail 'stopped an already installed VM'; fi
 
 # A new local ISO choice must never move the existing shared image.
 rm slot0 slot1 slot2 empty
-ANSWER=$'invalid\n8\nYES' MOUNT_OPTS=ro simulate --local-iso --name 'Another guest' || fail 'local ISO creation'
+ANSWER=$'invalid\n8\nYES' MOUNT_OPTS=ro simulate --efi-helper --local-iso --name 'Another guest' || fail 'local ISO creation'
+no_download
+[[ ! -s override && -s slot0 ]] || fail 'forced helper changed firmware'
 cmp asset var/opt/zealous-iso/"$ISO" || fail 'missing local ISO'
 cmp asset "$MOUNT/$ISO" || fail 'shared ISO changed'
 grep -Fq "xe sr-scan uuid=$EXTRA_SR" log || fail 'local ISO rescan'
@@ -373,20 +524,58 @@ if grep -q '^xe-toolstack-restart' log; then fail 'restarted for identical insta
 grep -Eq 'xe vdi-create .*system .*virtual-size=8GiB$' log || fail 'interactive size override'
 grep -Eq 'xe vdi-create .*helper .*virtual-size=8MiB$' log || fail 'helper resized'
 rm slot0 slot1 slot2
-ANSWER=YES simulate --disk-gib 12 || fail 'CLI size override'
+printf 'older loader\n' > "$loader"
+ANSWER=YES simulate --disk-gib 12 || fail 'older loader fallback'
+grep -Fq 'EFI helper fallback' output || fail 'silent loader fallback'
+no_download
+[[ ! -s override && -s slot0 && ! -e $target ]] || fail 'loader fallback layout'
+cp full-loader "$loader"
 grep -Eq 'xe vdi-create .*system .*virtual-size=12GiB$' log || fail 'wrong CLI size'
 grep -Fq "bash $LAB/project/setup.sh --finish $VM_ID" output || fail 'finish missing full path'
 
-# Override mode retains the launcher and slot 1/2 mapping, without a helper.
+# Fresh provisioning stages firmware by default. An existing VM never
+# switches to the helper or silently downloads a missing image on resume.
 rm slot0 slot1 slot2
+simulate --yes || fail 'default provisioning'
+staged
+grep -Fq "$FIRMWARE_URL" log || fail 'missing automatic firmware download'
+[[ ! -e slot0 && -s slot1 && -s slot2 && $(cat override) == "$pinned" ]] || fail 'wrong default layout'
+[[ $(grep -c '^xe vdi-create ' log) == 1 && $(grep -c '^xe vbd-create ' log) == 2 ]] || fail 'default created extra disks'
+grep -Fq "xe vm-start uuid=$VM_ID on=$HOST_ID" log || fail 'default VM start'
+record="etc/zealous/$VM_ID.devices"
+[[ $(cat "$record") == "$HOST_ID - $(cat slot1) $(cat slot2) $pinned $image_sha" ]] || fail 'default firmware record'
+echo halted > power
+mv "$target" saved-image
+if simulate --resume "$VM_ID"; then fail 'resumed with missing pinned firmware'; fi
+no_download
+[[ ! -e $target && $(cat power) == halted ]] || fail 'resume replaced missing firmware'
+mv saved-image "$target"
+if FILTER=true simulate --resume "$VM_ID"; then fail 'resume changed boot method'; fi
+[[ ! -e slot0 && $(cat power) == halted ]] || fail 'resume touched attachments or power'
+simulate --resume "$VM_ID" || fail 'default resume'
+no_download
+ANSWER=YES simulate --finish "$VM_ID" || fail 'default finish'
+[[ $(cat power) == running && -f empty && ! -e slot0 ]] || fail 'default disk boot'
+no_download
+rm slot1 slot2 empty
+simulate --yes || fail 'default reusing an existing image'
+no_download
+staged
+rm slot1 slot2 "$target"
+simulate --yes --ovmf-override "$pinned" || fail 'explicit pinned download'
+staged
+grep -Fq "$FIRMWARE_URL" log || fail 'missing explicit firmware download'
+
+# A custom image retains the launcher and slot 1/2 mapping, without a helper.
+rm slot1 slot2
 FILTER='other: true; platform_filter: false; remaining: false' FULL_PLATFORM=yes \
     simulate --ovmf-override "$fw" --yes || fail 'firmware provisioning'
+no_download
 [[ ! -e slot0 && -s slot1 && -s slot2 && $(cat override) == "$fw" ]] || fail 'wrong firmware layout'
 [[ $(grep -c '^xe vdi-create ' log) == 1 && $(grep -c '^xe vbd-create ' log) == 2 ]] || fail 'unexpected disk count'
 if grep -Eq '^xe vdi-import |^xe-toolstack-restart|^xe vbd-create .* device=0 ' log; then fail 'unexpected helper or restart'; fi
 grep -Fq "vdi-uuid=$OS_VDI device=1 type=Disk mode=RW" log || fail 'missing firmware-mode disk'
 grep -Fq "vdi-uuid=$ISO_VDI device=2 type=CD mode=RO" log || fail 'missing firmware-mode DVD'
-record="etc/zealous/$VM_ID.devices"
 [[ $(cat "$record") == "$HOST_ID - $(cat slot1) $(cat slot2) $fw $fw_sha" ]] || fail 'firmware record mismatch'
 [[ $(cat power) == running ]] || fail 'firmware VM did not start'
 blocked_finish() {
@@ -395,6 +584,7 @@ blocked_finish() {
     if grep -Eq '^xe (vm-shutdown|vbd-eject|vm-start)' log; then fail 'unexpected power or storage action'; fi
 }
 blocked_finish --ovmf-override "$fw"
+blocked_finish --efi-helper
 FILTER=true blocked_finish
 FAIL_SLOT0=yes blocked_finish
 RUNNING_VM=$EXTRA_SR blocked_finish

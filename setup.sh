@@ -7,13 +7,16 @@ conf=/etc/xenopsd.conf.d/90-zealous.conf
 launcher=/usr/local/sbin/zealous-qemu-wrapper
 state=/etc/zealous
 firmware_dir=/usr/share/edk2
+loader=/usr/libexec/xen/bin/xenguest
 tested_ovmf=zealous-xen-20261117-3.fc45.fd
 tested_ovmf_sha=2ad8e592474423bc13054d4204827e7167a7af05a8492f06062b340a99e4b8da
-ovmf= ovmf_sha=
+firmware_url=https://github.com/closure-labs/zealous/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz
+firmware_archive_sha=ee4fdd108b2c1cf5218fb09ac67cc145926e02a0f09f2d64c15a29ea62bd6e55
+ovmf= ovmf_sha= boot=auto download_ovmf=no
 inventory=/etc/xensource-inventory
 api=https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest
 helper_sha=d02de4183779c5d8d27e703f569ec43e34361a3c82dcfa7b796a3bffe7868ef3
-iso_sr= disk_sr= name=ZealOS mode=setup vm= tmp= partial= yes=no local_iso=no
+iso_sr= disk_sr= name=ZealOS named=no mode=setup vm= tmp= partial= yes=no local_iso=no
 script=$(basename "$0")
 printf -v run_script '%q' "$(readlink -f "$0")"
 default_gib=2
@@ -43,16 +46,22 @@ choose_size() {
 }
 usage() {
     cat <<HELP
-bash $script [--check] [--name NAME] [--disk-gib N] [--iso-sr LABEL_OR_UUID | --local-iso] [--disk-sr LABEL_OR_UUID] [--ovmf-override FILENAME] [--yes]
+bash $script [--check] [--name NAME] [--disk-gib N] [--iso-sr LABEL_OR_UUID | --local-iso] [--disk-sr LABEL_OR_UUID] [--efi-helper | --ovmf-override FILENAME] [--yes]
 bash $script --launcher-only [--yes]
+bash $script --firmware-only [--yes]
 bash $script --resume VM_UUID
 bash $script --finish VM_UUID
+
+Default: stage the pinned Xen firmware and use one system disk. If the pool
+or loader lacks override support, use the read-only EFI helper disk instead.
 --disk-gib N     System disk in whole GiB, 1-$max_gib. Default $default_gib. Skips size prompt.
---ovmf-override FILENAME  Use a SATA-capable Xen OVMF file in $firmware_dir.
-                          Omits the helper disk. The AHCI launcher is still needed.
+--efi-helper     Force the stock firmware and 8 MiB helper disk.
+--ovmf-override FILENAME  Require this Xen OVMF file in $firmware_dir.
+                          Only $tested_ovmf can be downloaded automatically.
+--firmware-only  Stage the pinned firmware on this host. No launcher, VM or SR changes.
 --launcher-only  Prepare only this host. No VM, SR, or UUID marker is created.
 --list-srs   Show pool ISO libraries and disk SRs by name and UUID.
---check      Inspect storage, release and host without provisioning.
+--check      Preview host, storage, release and boot method without staging or provisioning.
 --local-iso  Explicitly use/create /var/opt/zealous-iso on this host.
 --yes        Approve provisioning and xe-toolstack-restart if needed.
 --resume     Start this tool's fully configured VM on this host after interruption.
@@ -81,9 +90,18 @@ while (( $# )); do
         --disk-gib) disk_gib=${2:?missing size in GiB}
             valid_size "$disk_gib" || die "Use a whole number from 1 to $max_gib for --disk-gib."
             shift ;;
-        --ovmf-override) ovmf=${2:?missing firmware filename}; shift ;;
+        --efi-helper|--ovmf-override)
+            [[ $boot == auto ]] || die 'Choose one boot method: --efi-helper or --ovmf-override.'
+            if [[ $1 == --efi-helper ]]; then
+                boot=helper
+            else
+                boot=firmware
+                ovmf=${2:?missing firmware filename}
+                shift
+            fi ;;
+        --firmware-only) set_mode firmware ;;
         --launcher-only) set_mode launcher ;;
-        --name) name=${2:?missing name}; shift ;;
+        --name) name=${2:?missing name}; named=yes; shift ;;
         --iso-sr) iso_sr=${2:?missing ISO SR}; shift ;;
         --disk-sr) disk_sr=${2:?missing disk SR}; shift ;;
         --local-iso) local_iso=yes ;;
@@ -98,8 +116,11 @@ done
 if [[ $mode != setup && $mode != check && -n $disk_gib ]]; then
     die '--disk-gib applies only to a new VM or its preflight. Existing disks are never resized.'
 fi
-if [[ $mode != setup && $mode != check && -n $ovmf ]]; then
-    die '--ovmf-override applies only to a new VM or its preflight. Resume and finish use the recorded firmware.'
+if [[ $mode != setup && $mode != check && $boot != auto ]]; then
+    die 'Boot method options apply only to a new VM or its preflight. Resume and finish use the recorded layout.'
+fi
+if [[ $mode == firmware && ( $named == yes || -n $iso_sr || -n $disk_sr || $local_iso == yes ) ]]; then
+    die '--firmware-only accepts only --yes.'
 fi
 [[ $EUID == 0 ]] || die 'Run on the chosen XCP-ng host as root.'
 [[ -r $inventory ]] || die 'Cannot locate XCP-ng inventory.'
@@ -168,16 +189,58 @@ install_launcher() {
     fi
 }
 power() { xe vm-param-get uuid="$vm" param-name=power-state; }
+fetch() { curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 "$@"; }
 # Some xe builds return the whole map even when param-key is specified.
+# A missing or repeated key is ambiguous, including a duplicate empty value.
 map_value() {
     if [[ $2 == *:* ]]; then
-        tr ';' '\n' <<< "$2" | sed -n "s/^[[:space:]]*$1[[:space:]]*:[[:space:]]*\\([^[:space:]]*\\)[[:space:]]*$/\\1/p"
+        tr ';' '\n' <<< "$2" | awk -v key="$1" '
+            $0 ~ "^[[:space:]]*" key "[[:space:]]*:" {
+                sub(/^[^:]*:[[:space:]]*/, "")
+                sub(/[[:space:]]*$/, "")
+                value = $0
+                count++
+            }
+            END { if (count == 1) print value }
+        '
     else
         printf '%s\n' "$2"
     fi
 }
+# Use the stock EFI layout only for a known limitation detected before
+# confirmation. A missing prerequisite, query error or file error must stop.
+check_support() {
+    local policy=${1:-strict} stock="$firmware_dir/OVMF-release.fd" uid links perms filter reason= needle
+    [[ -d $firmware_dir && ! -L $firmware_dir ]] || die "Missing or unsafe firmware directory: $firmware_dir"
+    IFS=: read -r uid links perms < <(stat -c '%u:%h:%a' "$firmware_dir") || die "Cannot inspect $firmware_dir."
+    [[ $uid == 0 && $perms =~ ^[0-7]{3,4}$ ]] && (( (8#$perms & 0022) == 0 )) ||
+        die "$firmware_dir must be root-owned and not writable by group or others."
+    [[ -f $stock && -r $stock && -s $stock && ! -L $stock ]] || die "Missing or invalid stock firmware: $stock"
+    [[ -f $loader && -r $loader && -x $loader ]] || die "Missing or unusable Xen loader: $loader"
+    [[ $policy != helper ]] || return 0
+    filter=$(xe pool-param-get uuid="$pool" param-name=restrictions param-key=platform_filter) ||
+        die 'Cannot check platform_filter for the OVMF override.'
+    case $(map_value platform_filter "$filter") in
+        true) reason='The pool enforces platform_filter=true.' ;;
+        false)
+            # 8.3 xenguest embeds both the XenStore key and its default OVMF path.
+            for needle in platform/ovmf-override "$stock"; do
+                LC_ALL=C grep -aFq "$needle" "$loader" || {
+                    [[ $? == 1 ]] || die "Cannot inspect $loader."
+                    reason="The installed Xen loader lacks $needle."
+                    break
+                }
+            done ;;
+        *) die 'Missing or ambiguous platform_filter restriction.' ;;
+    esac
+    if [[ -n $reason ]]; then
+        [[ $policy == auto ]] || die "OVMF override unavailable. $reason"
+        echo "EFI helper fallback: $reason" >&2
+        ovmf=
+    fi
+}
 check_firmware() {
-    local path="$firmware_dir/$ovmf" hash filter uid links perms
+    local path="$firmware_dir/$ovmf" hash uid links perms
     [[ $ovmf =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}$ ]] ||
         die "Use a simple filename in $firmware_dir for --ovmf-override."
     [[ ! -L $path && -f $path && -r $path && -s $path ]] ||
@@ -185,16 +248,57 @@ check_firmware() {
     IFS=: read -r uid links perms < <(stat -c '%u:%h:%a' "$path") || die "Cannot inspect $path."
     [[ $uid == 0 && $links == 1 && $perms =~ ^[0-7]{3,4}$ ]] && (( (8#$perms & 0022) == 0 )) ||
         die 'Firmware must be root-owned, single-linked and not writable by group or others.'
-    filter=$(xe pool-param-get uuid="$pool" param-name=restrictions param-key=platform_filter) ||
-        die 'Cannot check platform_filter for the OVMF override.'
-    [[ $(map_value platform_filter "$filter") == false ]] ||
-        die 'OVMF override requires platform_filter=false. Use the helper disk on this pool.'
     hash=$(sha256sum "$path" | cut -d' ' -f1)
     [[ $hash =~ ^[a-f0-9]{64}$ ]] || die "Cannot verify SHA-256 of $path."
     [[ $ovmf != "$tested_ovmf" || $hash == "$tested_ovmf_sha" ]] ||
         die "SHA-256 mismatch for $tested_ovmf. Check the firmware source and staging steps."
     [[ -z $ovmf_sha || $hash == "$ovmf_sha" ]] || die 'The recorded OVMF firmware has changed.'
     ovmf_sha=$hash
+}
+plan_firmware() {
+    if [[ $boot == auto ]]; then ovmf=$tested_ovmf; fi
+    if [[ $mode == firmware ]]; then check_support; else check_support "$boot"; fi
+    [[ -n $ovmf ]] || return 0
+    local path="$firmware_dir/$ovmf" cmd
+    if [[ $ovmf == "$tested_ovmf" && ! -e $path && ! -L $path ]]; then
+        for cmd in curl tar gzip sha256sum ln; do
+            command -v "$cmd" >/dev/null || die "Missing $cmd"
+        done
+        download_ovmf=yes
+        ovmf_sha=$tested_ovmf_sha
+        echo "After confirmation, download and verify $firmware_url"
+        echo "Archive SHA-256: $firmware_archive_sha"
+    else
+        check_firmware
+    fi
+    echo "Per-VM firmware: $path   SHA-256: $ovmf_sha"
+    if [[ $ovmf != "$tested_ovmf" ]]; then
+        echo 'Warning: Custom firmware. Verify the SHA-256 independently before continuing.' >&2
+    fi
+    echo 'Verify this is a trusted, SATA-capable Xen OVMF build on every host that can start this VM.'
+}
+download_firmware() (
+    # The private directory is on the destination filesystem. Extract only
+    # the pinned member to stdout, then publish without replacing any path.
+    local stage
+    stage=$(mktemp -d "$firmware_dir/.zealous.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    trap 'exit 1' HUP INT TERM
+    fetch --max-time 120 --max-filesize 8388608 "$firmware_url" -o "$stage/bundle" ||
+        die 'Firmware download failed. Check connectivity or explicitly use --efi-helper for a new VM.'
+    printf '%s  %s\n' "$firmware_archive_sha" "$stage/bundle" | sha256sum -c - ||
+        die 'Firmware archive SHA-256 mismatch.'
+    tar -xzOf "$stage/bundle" "$tested_ovmf" > "$stage/new" || die 'Firmware extraction failed.'
+    printf '%s  %s\n' "$tested_ovmf_sha" "$stage/new" | sha256sum -c - ||
+        die "SHA-256 mismatch for $tested_ovmf."
+    chmod 0644 "$stage/new"
+    ln -T -- "$stage/new" "$firmware_dir/$tested_ovmf" || die 'Cannot publish firmware. No file replaced.'
+)
+stage_firmware() {
+    check_support
+    if [[ $download_ovmf == yes ]]; then download_firmware; fi
+    check_firmware
+    echo "Verified firmware on $host_name: $firmware_dir/$ovmf"
 }
 check_running_firmware() {
     [[ -n $ovmf ]] || return 0
@@ -215,6 +319,7 @@ verify_vm() {
     local devices=("$system_vbd" "$dvd")
     if [[ $helper_vbd == - ]]; then
         [[ -n $ovmf && $ovmf_sha =~ ^[a-f0-9]{64}$ && -z $extra ]] || die 'Invalid firmware record.'
+        check_support
         check_firmware
         platform=$(xe vm-param-get uuid="$vm" param-name=platform param-key=ovmf-override) ||
             die 'Cannot read the VM firmware override.'
@@ -272,6 +377,13 @@ if [[ $mode == finish || $mode == resume ]]; then
     start
     exit 0
 fi
+if [[ $mode == firmware ]]; then
+    echo "Host: $host_name ($host). Firmware only. No VM or launcher changes."
+    plan_firmware
+    if [[ $download_ovmf == yes ]]; then confirm "Stage $ovmf on $host_name?"; fi
+    stage_firmware
+    exit 0
+fi
 [[ $local_iso == no || -z $iso_sr ]] || die 'Choose --local-iso or --iso-sr.'
 command -v xe-toolstack-restart >/dev/null || die 'Missing xe-toolstack-restart'
 live || die 'Host must be enabled and live.'
@@ -294,19 +406,12 @@ if [[ $mode == launcher ]]; then
     echo "Launcher installed on $host_name. No additional VM has been opted in."
     exit 0
 fi
+plan_firmware
 commands=(curl sha256sum mountpoint)
 if [[ -z $ovmf ]]; then commands+=(bunzip2 base64); fi
 for cmd in "${commands[@]}"; do
     command -v "$cmd" >/dev/null || die "Missing $cmd"
 done
-if [[ -n $ovmf ]]; then
-    check_firmware
-    echo "Per-VM firmware: $firmware_dir/$ovmf   SHA-256: $ovmf_sha"
-    if [[ $ovmf != "$tested_ovmf" ]]; then
-        echo 'Warning: Custom firmware. Verify the SHA-256 independently before continuing.' >&2
-    fi
-    echo 'Verify this is a trusted, SATA-capable Xen OVMF build on every host that can start this VM.'
-fi
 py=$(command -v python3 || command -v python) || die 'Python 2.7 or 3 is required.'
 template=$(xe template-list name-label='Other install media' --minimal)
 uuid "$template" || die 'Expected one Other install media template.'
@@ -381,7 +486,6 @@ if [[ -n $iso_sr ]]; then
     [[ $iso_dir != / && -d $iso_dir && $iso_dir/ == "$(realpath -e "$base")/"* ]] || die 'Invalid ISO subdirectory.'
     [[ $local_iso == no || $iso_dir == /var/opt/zealous-iso ]] || die 'Unexpected local SR path.'
 fi
-fetch() { curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 "$@"; }
 asset=$(fetch "$api" | "$py" "$root/efi/release.py")
 read -r url digest size <<< "$asset"
 file=${url##*/}
@@ -419,7 +523,7 @@ if [[ $mode == check ]]; then
 fi
 if [[ -n $ovmf ]]; then
     confirm "Create a new VM with one VDI, firmware $ovmf and the AHCI launcher?"
-    check_firmware
+    stage_firmware
 else
     confirm 'Create a new VM with two VDIs and install the launcher?'
 fi
