@@ -1,171 +1,260 @@
 # XVA-ngelical
 
-Use [`anoint`](anoint) to run [ZealOS](https://github.com/Zeal-Operating-System/ZealOS) in an XO-managed VM on XCP-ng 8.3. Choose a [fresh install from the latest ISO](#quick-start) for a custom disk size, or boot straight into the [latest automated XVA](#latest-automated-xva) or [pinned 2.03.122 release](#import-the-installed-xva). All three commands use `xe` and print an XO Lite console link.
+> In the beginning the disk was without form, and void.<br>
+> And ZealOS said, “Let there be SATA.”<br>
+> And the host said, “I have IDE.”
+>
+> *The Gospel according to `xe`, chapter 8, verse 3*
 
-If you have the executable and a [supported release](XVA.md#choose-a-release) saved as `zealos.xva`, run this on the target host after reviewing the host changes below.
+[`anoint`](anoint) brings [ZealOS](https://github.com/Zeal-Operating-System/ZealOS) to **XCP-ng 8.3**. It gives the guest an AHCI controller, puts the disk and DVD on SATA, and prints a link to the **XO Lite** console. The VM stays under XAPI management throughout its earthly life.
+
+Already have `anoint` and a [supported XVA](XVA.md#choose-a-release) saved as `zealos.xva`? Read the [host warning](#before-you-begin) first. The entire liturgy fits on one line.
 
 ```bash
 ./anoint --xva zealos.xva
 ```
 
-For a direct download, use the [latest XVA one-liner](#latest-automated-xva). For image builds, see [Ascension and Packer](BUILD.md).
+**Need a download?** Choose one rite. If you just want a shell, take the first pew.
 
-**Upgrading from Zealous?** Use the new commands below for rolling downloads. Older scripts check the old GitHub URL and can reject a release after the rename. Keep the [existing host paths and firmware names](DESIGN.md) in place. An existing VM needs no reimport or rename.
+| I seek… | Take me to… |
+| --- | --- |
+| An installed VM, straight to `C:/Home` | [The latest automated XVA](#latest-automated-xva) |
+| A particular disk size or a fresh ZealOS install | [The ISO quick start](#quick-start) |
+| The same ZealOS 2.03.122 image every time | [The pinned XVA](#import-the-installed-xva) |
+| To prepare a host without creating a VM | [The launcher alone](#launcher-only) |
+| To build and test my own appliance | [The Order of Ascension](#ascension) |
 
-**Experimental lab use only.** Setup installs a host-wide Xenopsd launcher with a per-VM UUID check. The first installation runs `xe-toolstack-restart`. Schedule a maintenance window, finish backups and migrations first, and expect XO Lite to disconnect briefly. A broken launcher can affect new VM starts on that host. Keep a separate management shell available. Read [how it works and how to roll back](DESIGN.md) before running it.
+<a name="before-you-begin"></a>
 
-Run **one** of the commands below as root over SSH or at the local console of the **XCP-ng 8.3 host that will run the guest**. Each verifies a pinned script before executing it. Review the script first. You need outbound HTTPS to GitHub, 1 GiB of guest RAM and space on an attached virtual disk SR. No clone or compiler is required.
+## Before ye lay hands on dom0
 
-| Boot method | Selection | Disks after installation |
+> [!WARNING]
+> **Experimental lab use only.** Both boot methods install a **host-wide Xenopsd launcher**. It remaps drives only for registered VM UUIDs, but a broken launcher can affect other VM starts on that host. The first installation runs `xe-toolstack-restart` and can disconnect XO Lite.
+>
+> Schedule a maintenance window. Finish backups, exports and migrations first. Keep a separate management shell open and read the [rollback procedure](DESIGN.md#disable-or-remove).
+
+Run **one** deployment command as root over SSH or at the console of the **host that will run the guest**. Allow outbound HTTPS to GitHub and check free space on an attached disk storage repository (SR). The tested VM has **1 vCPU, 1 GiB of fixed RAM, a 2 GiB system disk** and no NIC. Keep Secure Boot off for this guest.
+
+**Faith alone will not suffice.** Read the [pinned script](https://github.com/closure-labs/xva-ngelical/blob/24389cc6ef4830327cc5cbd48c31d95468e50774/anoint) before granting it root access. Each download command saves it to a private directory, verifies its SHA-256 and leaves your terminal free for prompts. No clone or compiler required. Save the printed script path and VM UUID.
+
+| The two rites of boot | What happens on the host | XAPI slot 0 |
 | --- | --- | --- |
-| [Per-VM Xen firmware](FIRMWARE.md) | Default. After confirmation, setup downloads and verifies the firmware archive and image, stages the file beside the vendor firmware, and sets `platform:ovmf-override`. A verified existing file is reused. | One system disk and an empty DVD drive. |
-| [EFI helper](FIRMWARE.md#how-setup-chooses-the-boot-method) | Automatic when the pool filters platform keys or the Xen loader lacks the expected override support. Append `--efi-helper` to request it explicitly. | System disk, read-only 8 MiB helper and an empty DVD drive. |
+| [Per-VM Xen firmware](FIRMWARE.md) · default | After confirmation, `anoint` downloads and verifies the archive and firmware, stages Xen OVMF beside the vendor firmware and sets `platform:ovmf-override`. It reuses a verified copy when available. | Empty |
+| [EFI helper](FIRMWARE.md#how-setup-chooses-the-boot-method) · fallback | If the pool filters platform keys or the loader lacks override support, setup uses stock firmware with a small helper. Append `--efi-helper` to choose it explicitly. | Read-only 8 MiB helper |
 
-Both methods need the AHCI launcher. An ambiguous check, failed download or bad digest stops setup. The script leaves existing VMs and vendor firmware intact.
+Both rites keep the system disk in slot 1 and the DVD in slot 2. A failed download, bad digest or ambiguous support check stops setup. There is no indulgence for a checksum mismatch.
 
-## Quick start
+**A word to the formerly Zealous.** Use the new one-liners for rolling downloads. Older scripts can reject the renamed repository's URLs. Leave the [original host paths, markers and firmware filenames](DESIGN.md#vm-layout-and-host-files) in place. Existing VMs need no second baptism.
 
-**Fresh ISO install.** The script verifies the latest upstream hybrid ISO, registers it in the selected ISO library, creates a new VM and starts its installer. You choose when to partition the disk in the guest.
+<a name="quick-start"></a>
+
+## Genesis · Fresh install from ISO
+
+Let there be a blank disk. The [ZealOS installer](#continue-in-xo-lite) will divide it into C and D.
 
 ```bash
 d=$(mktemp -d /var/tmp/xva-ngelical.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/24389cc6ef4830327cc5cbd48c31d95468e50774/anoint -o anoint && echo 'fc2d80518f4b0f5ac583fc2eb7c0f80b0b7fc5e548697f74060e2227be00120d  anoint' | sha256sum -c - && chmod +x anoint && ./anoint
 ```
 
-The command downloads a [pinned script](https://github.com/closure-labs/xva-ngelical/blob/24389cc6ef4830327cc5cbd48c31d95468e50774/anoint) to a private directory, verifies its SHA-256, and runs it with your terminal available for prompts. Review the script before granting root access. The pin covers the installer script. ZealOS itself comes from the rolling upstream release. Save the printed script path and VM UUID for the finish step.
+1. For a dry run, append `--check`. Review the host, [storage selection](#storage-selection), boot method and upstream ISO. Run again without `--check` when ready. The script is pinned and the ISO follows the latest upstream release.
+2. At **System VDI size in GiB**, press **Enter** for the tested **2 GiB** or give a [whole number](#system-disk-size). At the provisioning prompt, the congregation responds **YES**.
+3. Setup verifies and registers the ISO, creates a VM and starts the installer. Open the printed link and [continue in XO Lite](#continue-in-xo-lite). Skip the XVA commands below.
 
-1. Review the selected storage. If you need to choose by SR name, follow [storage selection](#storage-selection) below. To preview without provisioning, append `--check` to the one-liner.
-2. At **System VDI size in GiB**, press **Enter** for **2 GiB** or enter a different whole number. Type **YES** at the separate provisioning prompt.
-3. Open the printed XO Lite console link and [continue in the guest](#continue-in-xo-lite). Skip the other setup examples once the VM is running.
+<a name="latest-automated-xva"></a>
 
-## Latest automated XVA
+## The Good News · Latest automated XVA
 
-The [Ascension workflow](https://github.com/closure-labs/xva-ngelical/actions/workflows/ascension.yml) checks for a new upstream ISO each day. Packer installs it on a clean 2 GiB disk, packages the VM and boots the disk restored from the XVA in QEMU with the DVD empty. Only a build that passes the disk and guest checks can appear in [Releases](https://github.com/closure-labs/xva-ngelical/releases). A failed build leaves the previous working download available.
-
-Run this on the target XCP-ng host. It selects the newest published `xva-auto-…` release. It shows the tag, URL and GitHub asset SHA-256 before confirmation, verifies the downloaded XVA, prepares the firmware and launcher, registers the new VM UUID and starts the guest through `xe`. Append `--disk-sr "<disk SR label>"` to choose the destination. No ISO SR is needed.
+ZealOS is already installed. The [Ascension workflow](#ascension) checks for a new ISO daily. This command fetches the newest published `xva-auto-…` appliance. A new upstream ISO may still be awaiting judgment.
 
 ```bash
 d=$(mktemp -d /var/tmp/xva-ngelical.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/24389cc6ef4830327cc5cbd48c31d95468e50774/anoint -o anoint && echo 'fc2d80518f4b0f5ac583fc2eb7c0f80b0b7fc5e548697f74060e2227be00120d  anoint' | sha256sum -c - && chmod +x anoint && ./anoint --xva latest
 ```
 
-After **YES**, open the XO Lite link and check `DriveRep;` at `C:/Home`. Skip the installer and `--finish`. The script is pinned, while the XVA follows GitHub releases. This trusts the repository release publisher and GitHub's asset metadata. Use the next command if you need a fixed appliance digest. See [build and publication](BUILD.md) for the validation scope, manual runs and local rebuilds.
+Append `--disk-sr "<disk SR label>"` to choose a destination. The rolling download needs Python 2.7 or 3 on dom0. Neither XVA requires an ISO library. Review the host, boot method, SR, release tag, URL and SHA-256. Type **YES** to download and verify the XVA. The script calls `xe vm-import`, registers the new UUID with the launcher and starts the VM.
 
-## Import the installed XVA
+Open the XO Lite link and [verify disk boot](#proof-of-resurrection). **Skip the installer and `--finish` for every XVA.** The rolling download trusts the release publisher and GitHub's asset metadata. For a digest fixed in the script, read on.
 
-**Pinned ZealOS 2.03.122.** This alternative downloads the [native XVA](https://github.com/closure-labs/xva-ngelical/releases/tag/zealos-2.03.122-xva1), verifies the appliance, imports it through `xe vm-import` and prepares the host for its new VM UUID. The VM has one vCPU, 1 GiB RAM, a fixed 2 GiB system disk, an empty DVD drive and no NIC. It needs no ISO SR. Append `--disk-sr "<disk SR label>"` to choose storage by name.
+<a name="import-the-installed-xva"></a>
+
+## The Canon · Pinned ZealOS 2.03.122 XVA
+
+For those who prefer the text as originally handed down, this command checks the [2.03.122 appliance](https://github.com/closure-labs/xva-ngelical/releases/tag/zealos-2.03.122-xva1) against the size and SHA-256 embedded in `anoint`.
 
 ```bash
 d=$(mktemp -d /var/tmp/xva-ngelical.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/24389cc6ef4830327cc5cbd48c31d95468e50774/anoint -o anoint && echo 'fc2d80518f4b0f5ac583fc2eb7c0f80b0b7fc5e548697f74060e2227be00120d  anoint' | sha256sum -c - && chmod +x anoint && ./anoint --xva release
 ```
 
-Type **YES** after reviewing the host, disk SR and boot method. Open the printed console, let Limine start C and run `DriveRep;` at `C:/Home`. Skip the ISO prompts and `--finish`. A plain XVA import preserves the firmware **filename**. The launcher, VM UUID marker and firmware file live on the host. See [local files, manual native import and rebuilding](XVA.md) for details.
+The same `--disk-sr` option and **YES** prompt apply. Both XVA editions have a fixed 2 GiB system disk and an empty DVD. Let Limine boot C, then [check the shell](#proof-of-resurrection).
 
-## Launcher only
+A plain [native import](XVA.md#native-import-by-hand) carries the firmware **filename**. The firmware file, launcher and UUID marker live on the host. Remember them when the flock moves.
 
-To prepare a host **without downloading an ISO, creating a guest or opting in any VM**, use this alternative. It still asks before installing the host launcher and restarting the toolstack. Repeating it with identical files skips the restart. It refuses conflicting launchers.
+<a name="launcher-only"></a>
+
+## Laying on of hosts · Launcher only
+
+This rite prepares **only the current host**. It downloads no ISO, creates no guest and registers no VM UUID. It asks before installing the launcher and restarting the toolstack. Identical files skip the restart. A conflicting launcher stops setup for review.
 
 ```bash
 d=$(mktemp -d /var/tmp/xva-ngelical.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/24389cc6ef4830327cc5cbd48c31d95468e50774/anoint -o anoint && echo 'fc2d80518f4b0f5ac583fc2eb7c0f80b0b7fc5e548697f74060e2227be00120d  anoint' | sha256sum -c - && chmod +x anoint && ./anoint --launcher-only
 ```
 
-For additional hosts, follow the [pool cold-start checklist](DESIGN.md#pool-cold-starts). This command only prepares the current host. It does not modify other pool members.
+Where two or three hosts are gathered, prepare **each eligible host** using the [pool cold-start checklist](DESIGN.md#pool-cold-starts). Host affinity is a preference. It cannot prevent migration or failover.
 
-## Command reference
+<a name="command-reference"></a>
 
-Run `./anoint --help` for all options. The following settings apply when creating a VM.
+## The catechism of `anoint` · Command reference
 
-| Option | Effect |
+**Must I keep all ten commandments?** The parser permits up to eight. Consult `./anoint --help` for the full canon.
+
+| Invocation | Interpretation |
 | --- | --- |
-| `--xva zealos.xva` | Check a local file against the fixed digest or the latest automated release. Use `--xva latest` or `--xva release` for a download. The older `--import-xva FILE` accepts the fixed digest only. |
-| `--covenant 2G` | Size the blank system disk for an ISO install. A packaged XVA keeps its 2 GiB disk. |
-| `--commandments 2` | Request 1–8 vCPUs, default 1. |
-| `--tithe 2G` | Set fixed RAM to 1–16 GiB or 1024–16384 MiB. Default 1 GiB. |
-| `--gospel REF` | Select a published upstream ISO by release tag, full commit SHA or branch head. Works on ISO preflight, fresh installs and [workstation builds](BUILD.md#build-options). |
-| `--amen` | Confirm provisioning non-interactively, including the first toolstack restart. Also accepts `--yes` or `-y`. The separate `--finish` prompt still requires confirmation. |
+| `--xva latest` or `--xva release` | Download the latest automated appliance or the pinned 2.03.122 release, respectively. |
+| `--xva zealos.xva` | Verify a local file against the pinned digest or the latest automated release. The latter needs GitHub metadata. Legacy `--import-xva FILE` accepts only the pinned digest. |
+| `--covenant 2G` | Set the size of a new ISO installation's system disk. Existing disks and packaged XVAs keep their size. |
+| `--commandments 2` | Give the guest 1–8 vCPUs. The default is 1. |
+| `--tithe 2G` | Dedicate 1–16 GiB or 1024–16384 MiB of fixed RAM. The default is 1 GiB. |
+| `--gospel REF` | Choose a published upstream ISO by tag, full commit SHA or branch head for an ISO preview, fresh installation or [workstation build](BUILD.md#build-options). |
+| `--amen` | Approve provisioning and the first toolstack restart without prompting. Also spelled `--yes` or `-y`. Guest prompts and `--finish` still require a human. |
 
-The tested profile uses **1 vCPU and 1 GiB**. Treat other guest resource settings as experimental. To preview a fresh install with different settings, use
+**May I question the defaults?** Certainly. Preview this fresh install on the host. Treat other CPU and RAM allocations as experimental.
 
 ```bash
 ./anoint --check --covenant 4G --commandments 2 --tithe 2G --gospel latest
 ```
 
-Use `--build --heresy` for experimental local patches and `--build --excommunicate` for post-validation cleanup on a workstation. [See build options](BUILD.md#build-options).
+<a name="system-disk-size"></a>
 
-## System disk size
+## The loaves and the partitions · System disk size
 
-For a fresh ISO installation, **2 GiB** was verified through installation and cold boot. The [ZealOS installation guide](https://zeal-operating-system.github.io/Doc/Install.DD.html) recommends a couple of gigabytes. Its [VM installer](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Misc/OSInstall.ZC#L268-L336) divides the disk roughly equally between C and D and installs to both. The default gives each about 1 GiB. For example, request 8 GiB to give each about 4 GiB.
+The [ZealOS VM installer](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Misc/OSInstall.ZC#L268-L336) divides the disk roughly equally and installs to **both C and D**. The [installation guide](https://zeal-operating-system.github.io/Doc/Install.DD.html) recommends a couple of gigabytes. The tested 2 GiB default gives each drive about 1 GiB.
 
-- `--covenant 8G` or `--disk-gib 8` sets the new system VDI to 8 GiB and skips only the size prompt. It never resizes an existing disk. The optional read-only EFI helper stays at 8 MiB.
-- At the interactive prompt, enter 1–2040 whole GiB without a unit suffix. Only 2 GiB was tested end to end. The upper guard follows the [XCP-ng VHD limit](https://docs.xcp-ng.org/installation/requirements/#storage). Check free space, quotas and the SR's own limits before provisioning.
-- The preview and non-interactive modes default to 2 GiB. Use `--check` to preview a fresh installation. Use `--amen` (also `--yes` or `-y`) to approve provisioning, including a toolstack restart if needed. This does not answer guest prompts or approve a forced shutdown.
+- For about 4 GiB apiece, ask for `--covenant 8G` or `--disk-gib 8`. Either skips the size question. The helper, if present, remains 8 MiB.
+- At the prompt, enter **1–2040 whole GiB** without a suffix. Only 2 GiB has been tested end to end. Check free space, quotas, SR limits and the [XCP-ng VHD ceiling](https://docs.xcp-ng.org/installation/requirements/#storage).
+- With `--check` or `--amen`, the default is 2 GiB unless you specify a size.
 
-## Storage selection
+<a name="storage-selection"></a>
 
-ISO installation requires the stock **Other install media** template and room for the ISO, VDI, storage overhead and any helper. The quick start leaves you in the download directory. From there, run `./anoint --list-srs` to see names and UUIDs. If you prefer to inspect the code first, use the quick-start line with its final `./anoint` replaced by `less anoint`.
+## The Sermon on the Mount Point · Storage selection
 
-Use the **exact SR names** from the listing, with quotes around spaces. Replace the angle-bracketed placeholders with your own labels. UUIDs also work. Run the check first, review the host, both SRs and the download URL, then run the same command without `--check`.
+Blessed are the uniquely named, for they shall be selected by label.
+
+Run `./anoint --list-srs` in the one-liner's download directory to see SR names and UUIDs. To fetch the script for inspection first, replace the final `./anoint` in the [ISO command](#quick-start) with `less anoint`. An ISO install requires the stock **Other install media** template and space for the ISO, VDI, storage overhead and any helper.
+
+Use exact labels in quotes. Replace the placeholders, run the preview and review both SRs and the URL before running the second line.
 
 ```bash
 ./anoint --check --covenant 8G --iso-sr "<ISO SR label>" --disk-sr "<disk SR label>"
 ./anoint --covenant 8G --iso-sr "<ISO SR label>" --disk-sr "<disk SR label>"
 ```
 
-Alternatively run `./anoint` for automatic selection. Type **YES** when asked. Keep the VM UUID and console URL it prints.
-
-| Setting | Selection rule |
+| When you leave the choice to providence | How `anoint` decides |
 | --- | --- |
-| ISO library | XCP-ng has no separate pool-wide default ISO setting. XVA-ngelical selects the sole attached shared ISO SR, excluding guest tools. With no shared candidate it considers attached local ISO libraries. |
-| System and helper disks | Use the pool's default virtual disk SR. If unset, choose the sole attached shared user SR, then consider local user SRs if none are shared. |
-| Multiple matches | Pass an exact label. If the same label matches multiple attached SRs of the requested type, use one of the listed UUIDs. |
-| Read-only ISO share | A matching, verified ISO can be reused. Otherwise upload the exact file indicated by the script through an authorized writable path and rerun, or choose `--local-iso`. The script never remounts a share. |
+| ISO library | XCP-ng has no separate pool default for ISOs. Use the sole attached shared ISO SR, excluding guest tools. With none shared, consider attached local libraries. |
+| System and helper disks | Use the pool's default disk SR. If unset, look for a single attached shared user SR, then local user SRs if none are shared. |
+| Many are called | If several SRs qualify, give an exact label. If the label itself matches several attached SRs of that type, give a UUID from the listing. |
+| Read-only ISO share | Reuse a verified matching ISO, upload the requested file through an authorized writable path and rerun, or use `--local-iso`. Setup never remounts the share. |
 
-The check does not write to an SR or reserve space. Actual setup stages a hidden file and verifies its size and GitHub digest before publishing and rescanning. A conflicting file is left untouched. For a host-local library and a custom VM name, use the following command instead of the shared-library example.
+A preview writes nothing to the SR and reserves no space. During installation, setup stages a hidden file, checks the size and SHA-256 against GitHub, then publishes the ISO and rescans the SR. It leaves a conflicting file untouched.
+
+For a local library, give the new guest a name at baptism.
 
 ```bash
 ./anoint --local-iso --disk-sr "<disk SR label>" --name "<new VM name>"
 ```
 
-This creates or reuses a local ISO SR at `/var/opt/zealous-iso`, consuming dom0 disk space. Keep the ISO until installation finishes.
+This creates or reuses `/var/opt/zealous-iso` on the host and consumes dom0 disk space. Keep the ISO until installation finishes.
 
-## Continue in XO Lite
+<a name="continue-in-xo-lite"></a>
 
-The printed link means XAPI reports the VM running. Check the guest console to verify the installer actually loaded. If disconnected, wait for the host to be live and enabled, log in again and run `./anoint --resume VM_UUID` with your UUID. This starts a halted, fully configured guest or prints the link for one already running.
+## Call and response · ISO installer in XO Lite
 
-Click inside the console. Wait for the ZealOS logo, then press Space if needed.
+**ISO installs only.** If you imported an XVA, proceed directly to [the proof of resurrection](#proof-of-resurrection).
 
-| Guest prompt | Input |
+> [!CAUTION]
+> **A new installation repartitions the first SATA hard disk.** Confirm you are in the fresh VM with the intended system disk on SATA 0 and the ATAPI DVD on SATA 1. Never attach another writable disk during installation.
+
+The printed URL means XAPI reports the VM running. Open it, click inside the console and wait for the ZealOS logo. Press **Space** if needed. If the console went away during setup, see [recovery](#troubleshooting-and-source).
+
+| The installer calls | The congregation responds |
 | --- | --- |
 | Install onto hard drive | **Y** |
 | Installing inside a virtual machine, if asked | **Y** |
 | Upgrade or new installation | **I** |
 
-**The new installation repartitions the first SATA hard disk.** Use only the fresh VM with the supplied layout. Do not attach any other writable disks. The guest should see the chosen system disk on SATA 0 and an ATAPI DVD on SATA 1. It installs to C and D in sequence. Large files can take several minutes. Wait for **Reboot Now**.
+The installer copies files to C and then to D. Grant it a few minutes for large files. When it asks **Reboot Now**, **leave the question unanswered**.
 
-## Eject and verify disk boot
+<a name="eject-and-verify-disk-boot"></a>
 
-Leave the installer at **Reboot Now**. Run the exact finish command printed during setup, replacing the placeholder below with the VM UUID. Type **YES** only when copying and bootloader generation have finished. The script cannot read the guest prompt.
+## Exodus · Eject the ISO and cold-boot the disk
+
+**Only at Reboot Now**, return to the host shell. **This command force-stops the VM.** Type **YES** only after both copies and bootloader generation have finished. The script cannot see inside the guest. Even `--amen` cannot answer this one for you.
+
+Use the finish command printed by setup. In the example below, substitute the new VM's UUID for `VM_UUID`.
 
 ```bash
 ./anoint --finish VM_UUID
 ```
 
-This force-stops that VM, ejects the installer, checks the DVD is empty, and cold-starts it on the same host. Both `--finish` and `--resume` read the saved boot method. Keep slot 0 **unused** for per-VM firmware or **attached read-only** for the helper method. Keep the system disk in slot 1 and empty DVD drive in slot 2.
+The script ejects the installer, checks that the DVD is empty and cold-starts the VM on the same host. Both `--finish` and `--resume` use the saved boot method and attachment records. Leave all slots as ordained, including the empty DVD drive.
 
-Reopen the console, dismiss the splash and tips, and look for the installed `C:/Home` shell. Run these commands separately, with capitals and semicolons.
+## Proof of resurrection
+
+Whether you came by ISO or XVA, the sign you seek is **`C:/Home` with the DVD empty**. Open the XO Lite console and let Limine boot **ZealOS C:/**. A brief ATAPI capacity warning or delay can occur while the empty DVD is probed. Press **Space** or move the mouse to dismiss the spinning logo.
+
+Enter these three lines separately. Observe the capitals and the semicolons.
 
 ```text
 DriveRep;
 SATARep;
-2+2;
+6*7;
 ```
 
-Check for C and D, the QEMU disk, and the result 4. The empty DVD probe can take several seconds. If the animated logo returns, move the mouse or press Space to dismiss the screensaver. Start on a [prepared host](DESIGN.md#pool-cold-starts) every time. Host affinity alone does not prevent migration or failover.
+Look for **C and D** on the QEMU hard disk at SATA port **0**, the DVD at port **1**, and the answer **42**. If the console drops capitals, type directly with **Shift**.
 
-## Optional ZealOS guest agent
+**Testimony from XCP-ng 8.3.** The [automated ZealOS 2.03.122 XVA](https://github.com/closure-labs/xva-ngelical/releases/tag/xva-auto-b6d2d5f3e553312acde220b926e3e641464c60cfad1add71568c5583537b3ef6) booted with per-VM firmware, an empty DVD and no helper disk. After a full power-off and **Start** in XO Lite, the shell read back a file written before shutdown. The test file was then removed. Start the VM only on a [prepared host](DESIGN.md#pool-cold-starts).
 
-After verifying the installed system boots from disk, use the [agent ISO and checksums](https://github.com/closure-labs/xva-ngelical/releases/tag/agent-v0.1.0) to publish OS identity, memory statistics and a heartbeat to XenStore. The agent runs in a guest terminal and requires no additional host software. For a reliable mount, attach the disc before starting the VM.
+<a name="optional-zealos-guest-agent"></a>
 
-Follow the [run, verify and build instructions](agent/README.md). This experimental agent does not supply PV drivers or handle shutdown requests. The provisioning script leaves it optional.
+## Bearing witness · Optional ZealOS guest agent
 
-## Troubleshooting and source
+The guest agent bears witness to XenStore from one ZealOS terminal. It reports OS identity, memory statistics and a heartbeat. After verifying disk boot, download the [agent ISO and checksums](https://github.com/closure-labs/xva-ngelical/releases/tag/agent-v0.1.0). For a reliable mount, power off the VM and attach the disc **before** starting it again.
 
-See [DESIGN.md](DESIGN.md) for device details, failure modes, manual recovery, verification scope, rebuilding the helper and removal. The source entry point is [setup.sh](setup.sh). In a full checkout it accepts the same options as the standalone [`anoint`](anoint) executable. Use `bash tests/run.sh` on a development machine to check both entry points offline.
+Follow the [agent's run, verification and build instructions](agent/README.md). This experimental agent requires no extra host software. PV drivers and shutdown handling are outside its ministry.
+
+<a name="ascension"></a>
+
+## Ascension · How an ISO becomes a release
+
+At 07:23 UTC, [GitHub Actions](https://github.com/closure-labs/xva-ngelical/actions/workflows/ascension.yml) begins the daily office.
+
+1. **`genesis`** reads the official ISO's SHA-256. If that digest already has a release, the faithful may return to bed.
+2. **`transfiguration`** sends Packer into the [temple](temple.pkr.hcl) to install ZealOS and package the XVA. QEMU boots the disk restored **from the archive**, with an empty DVD. The shell must reach `C:/Home` and report both partitions.
+3. **`rapture`** rechecks the files, upstream digest and uploaded draft before publishing to [Releases](https://github.com/closure-labs/xva-ngelical/releases). A failed build leaves the last good appliance available.
+
+CI tests the guest in QEMU. Your host's launcher and firmware still need the [console check](#proof-of-resurrection).
+
+For a local build, follow the [Packer guide](BUILD.md) on a Linux workstation with a full checkout. The [sanctuary](Dockerfile.sanctuary) is optional. Keep build tools off dom0.
+
+```bash
+./anoint --build --gospel latest --excommunicate
+```
+
+**Even heresy must pass judgment.** `--build --heresy` permits local source changes while keeping checksum and boot checks mandatory. After successful validation, `--excommunicate` removes the staged ISO and raw disk. If you kept them, [`./smite --cache`](smite) can remove them later. The XVA and evidence survive both rites.
+
+<a name="troubleshooting-and-source"></a>
+
+## Confession and recovery · Troubleshooting and source
+
+**I have lost communion with XO Lite.** Wait for XAPI to recover and the host to report live and enabled. Sign in again. For a fully configured VM, run the printed resume command on the original host with its recorded UUID.
+
+```bash
+./anoint --resume VM_UUID
+```
+
+This starts a halted guest or prints the console link for a running one. If setup stopped partway through, inspect the VM and VDIs before retrying. Partial builds remain available for inspection.
+
+**The installer has risen again.** Stop before answering the partitioning prompts. Check the DVD tray, boot order and attachment slots in the [recovery guide](DESIGN.md#failure-and-recovery).
+
+**I wish to read the original manuscripts.** Start with [`setup.sh`](setup.sh), the source for [`anoint`](anoint). Both accept the same options in a full checkout. Run `bash tests/run.sh` on a development machine to test them offline. See [the design notes](DESIGN.md) for the launcher, helper rebuild, verification limits and removal.
+
+*Go in peace. Leave the tray empty.*
