@@ -38,6 +38,9 @@ pinned=zealous-xen-20261117-3.fc45.fd
 target=$edk/$pinned
 export FIRMWARE_URL=https://github.com/closure-labs/zealous/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz
 export XVA_URL=https://github.com/closure-labs/zealous/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva
+export XVA_API='https://api.github.com/repos/closure-labs/zealous/releases?per_page=100'
+auto_tag=xva-auto-$(printf '%064d' 42)
+export AUTO_URL=https://github.com/closure-labs/zealous/releases/download/$auto_tag/zealos-2.03.125-xcp-ng-8.3.xva
 printf 'Verified fixture\n' > "$pinned"
 truncate -s 4194304 "$pinned"
 tar -czf bundle -C "$LAB" "$pinned"
@@ -55,7 +58,10 @@ while (( $# )); do
         -o|--output) shift; dest=$1 ;;
         https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest) src=release ;;
         https://github.com/Zeal-Operating-System/ZealOS/releases/download/latest/"$ISO") src=asset ;;
-        "$XVA_URL")
+        "$XVA_API")
+            [[ ${XVA_ERROR:-} != api ]] || exit 22
+            src=releases.json ;;
+        "$XVA_URL"|"$AUTO_URL")
             case ${XVA_ERROR:-} in
                 offline) exit 22 ;;
                 corrupt) src=corrupt.xva ;;
@@ -797,4 +803,68 @@ for choice in auto forced; do
     reset_import
 done
 cmp appliance.xva 'Local copy.xva' || fail 'local XVA modified'
+
+# Require the automated lookup to use both the size and digest from GitHub.
+# The local and pinned-release tests above still use the original fixture.
+sed -i -e 's/^xva_size=.*/xva_size=1/' -e "s/^xva_sha=.*/xva_sha=$(printf '%064d' 0)/" project/setup.sh
+mkdir bad
+python3 - "$xva_size" "$xva_sha" <<'PY'
+import json, os, sys
+
+def save(path, rows):
+    with open(path, "w") as out:
+        json.dump(rows, out)
+
+url = os.environ["AUTO_URL"]
+tag, name = url.split("/")[-2:]
+asset = dict(name=name, browser_download_url=url, size=int(sys.argv[1]),
+             digest="sha256:" + sys.argv[2], state="uploaded")
+build = dict(draft=False, prerelease=False, published_at="2026-01-02T00:00:00Z",
+             tag_name=tag, assets=[asset, {"name": "NOTICES.txt"}])
+old_tag = "xva-auto-" + "a" * 64
+old = dict(build, tag_name=old_tag, published_at="2026-01-01T00:00:00Z",
+           assets=[dict(asset, browser_download_url=url.replace(tag, old_tag))])
+later = dict(build, published_at="2026-01-03T00:00:00Z")
+skip = [dict(later, tag_name="zealos-2.03.122-xva1"),
+        dict(later, tag_name=tag[:-1]), dict(later, tag_name=tag + "\n"),
+        dict(later, tag_name="xva-auto-" + "F" * 64),
+        dict(later, draft=True), dict(later, prerelease=True)]
+save("valid.json", [old, build] + skip)
+save("bad/no-build", skip)
+save("bad/tie", [build, dict(old, published_at=build["published_at"])])
+save("bad/date", [old, dict(build, published_at=None)])
+save("bad/flags", [old, dict(build, draft="false")])
+save("bad/no-xva", [old, dict(build, assets=[])])
+save("bad/multiple", [old, dict(build, assets=[asset, {"name":"other.XVA"}])])
+for i, change in enumerate([
+    dict(name="other.xva", browser_download_url=url.replace(name, "other.xva")),
+    dict(browser_download_url=url.replace(tag, old_tag)),
+    dict(browser_download_url=url.replace("github.com", "example.com")),
+    dict(browser_download_url=url + "?redirect"), dict(state="starter"),
+    dict(digest=None), dict(digest="sha256:" + "x"*64),
+    dict(size=0), dict(size=2**30), dict(size=True), dict(size="16"), dict(size=16.0),
+]):
+    save("bad/asset%d" % i, [old, dict(build, assets=[dict(asset, **change)])])
+PY
+printf '{' > bad/json
+for invalid in bad/*; do
+    cp "$invalid" releases.json
+    reject_xva latest --yes
+    grep -Fq "$XVA_API" log || fail 'missing automated release lookup'
+    if grep -Fq '/releases/download/' log; then fail "download after invalid metadata: $invalid"; fi
+done
+cp valid.json releases.json
+XVA_ERROR=api reject_xva latest --yes
+ANSWER=NO reject_xva latest
+grep -Fq "$auto_tag" output && grep -Fq "$xva_sha" output || fail 'missing pre-confirmation release and digest'
+if grep -Fq '/releases/download/' log; then fail 'cancelled automated XVA download'; fi
+for why in short corrupt offline; do
+    XVA_ERROR=$why reject_xva latest --yes
+    grep -Fq "$AUTO_URL" log || fail 'missing automated XVA request'
+done
+ANSWER=YES simulate --import-xva latest --disk-sr 'Lab disks' || fail 'automated XVA import'
+no_iso
+[[ $(grep -Fc "$XVA_API" log) == 1 && $(grep -Fc "$AUTO_URL" log) == 1 ]] || fail 'unexpected XVA requests'
+grep -Fq -- "--max-filesize $xva_size $AUTO_URL" log || fail 'incorrect automated download size'
+grep -q '^xe vm-import ' log && [[ $(cat power) == running ]] || fail 'automated XVA did not boot'
 echo 'Setup tests passed'

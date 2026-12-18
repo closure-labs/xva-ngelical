@@ -157,7 +157,7 @@ choose_size() {
 usage() {
     cat <<HELP
 bash $script [--check] [--name NAME] [--disk-gib N] [--iso-sr LABEL_OR_UUID | --local-iso] [--disk-sr LABEL_OR_UUID] [--efi-helper | --ovmf-override FILENAME] [--yes]
-bash $script --import-xva <FILE|release> [--name NAME] [--disk-sr LABEL_OR_UUID] [--efi-helper | --ovmf-override FILENAME] [--yes]
+bash $script --import-xva <FILE|release|latest> [--name NAME] [--disk-sr LABEL_OR_UUID] [--efi-helper | --ovmf-override FILENAME] [--yes]
 bash $script --launcher-only [--yes]
 bash $script --firmware-only [--yes]
 bash $script --resume VM_UUID
@@ -167,6 +167,7 @@ Default: stage the pinned Xen firmware and use one system disk. If the pool
 or loader lacks override support, use the read-only EFI helper disk instead.
 --import-xva release  Download and boot the pinned, installed 2 GiB ZealOS appliance.
 --import-xva FILE     Import that same verified XVA from a local file. No ISO required.
+--import-xva latest   Use the newest published automated XVA and its GitHub SHA-256.
 --disk-gib N     System disk in whole GiB, 1-$max_gib. Default $default_gib. Skips size prompt.
 --efi-helper     Force the stock firmware and 8 MiB helper disk.
 --ovmf-override FILENAME  Require this Xen OVMF file in $firmware_dir.
@@ -213,7 +214,7 @@ while (( $# )); do
                 shift
             fi ;;
         --firmware-only) set_mode firmware ;;
-        --import-xva) set_mode xva; xva_file=${2:?missing XVA path or release}; shift ;;
+        --import-xva) set_mode xva; xva_file=${2:?missing XVA path, release or latest}; shift ;;
         --launcher-only) set_mode launcher ;;
         --name) name=${2:?missing name}; named=yes; shift ;;
         --iso-sr) iso_sr=${2:?missing ISO SR}; shift ;;
@@ -526,10 +527,11 @@ if [[ $mode == launcher ]]; then
     exit 0
 fi
 plan_firmware
+remote_xva() { [[ $xva_file == release || $xva_file == latest ]]; }
 commands=(sha256sum)
 if [[ $mode != xva ]]; then
     commands+=(curl mountpoint)
-elif [[ $xva_file == release ]]; then
+elif remote_xva; then
     commands+=(curl)
 fi
 if [[ -z $ovmf ]]; then commands+=(bunzip2 base64); fi
@@ -582,15 +584,64 @@ fi
 uuid "$disk_sr" && uuid "$(pbd "$disk_sr")" &&
     [[ $(xe sr-param-get uuid="$disk_sr" param-name=content-type) == user ]] ||
     die 'Specify an attached user disk SR with --disk-sr UUID.'
-# Import only the single pinned appliance. Always consume a private copy so
-# changing the input pathname cannot substitute an unverified VM at import.
+# Resolve once before confirmation. Never fall back to an older release if
+# the newest published automated build is incomplete or malformed.
+resolve_latest_xva() {
+    local py selection tag
+    local releases='https://api.github.com/repos/closure-labs/zealous/releases?per_page=100'
+    py=$(command -v python3 || command -v python) || die 'Python 2.7 or 3 is required.'
+    selection=$(fetch --max-time 60 --max-filesize 8388608 "$releases" | "$py" -c '
+from __future__ import print_function
+import datetime
+import json
+import re
+import sys
+
+try:
+    builds = []
+    for release in json.load(sys.stdin):
+        if not re.match(r"^xva-auto-[0-9a-f]{64}\Z", release["tag_name"]):
+            continue
+        if type(release["draft"]) is not bool or type(release["prerelease"]) is not bool:
+            sys.exit("Invalid automated XVA publication flags.")
+        if release["draft"] or release["prerelease"]:
+            continue
+        published = datetime.datetime.strptime(release["published_at"], "%Y-%m-%dT%H:%M:%SZ")
+        builds.append((published, release))
+    if not builds:
+        sys.exit("No published automated XVA found in the first 100 releases.")
+    builds.sort(key=lambda pair: pair[0], reverse=True)
+    if len(builds) > 1 and builds[0][0] == builds[1][0]:
+        sys.exit("Ambiguous latest automated XVA publication time.")
+    newest = builds[0][1]
+    tag = newest["tag_name"]
+    assets = [a for a in newest["assets"] if a["name"].lower().endswith(".xva")]
+    if len(assets) != 1:
+        sys.exit("Expected a single XVA in the newest automated release.")
+    asset = assets[0]
+    name, size, digest = asset["name"], asset["size"], asset["digest"]
+    url = "https://github.com/closure-labs/zealous/releases/download/" + tag + "/" + name
+    if (not re.match(r"^zealos-[0-9]+[.][0-9]+[.][0-9]+-xcp-ng-8[.]3[.]xva\Z", name)
+            or asset["browser_download_url"] != url or asset["state"] != "uploaded"
+            or type(size) is not int or not 0 < size < 1073741824
+            or not re.match(r"^sha256:[0-9a-f]{64}\Z", digest)):
+        sys.exit("Unexpected automated XVA filename, URL, state, size or digest.")
+    print(tag, url, size, digest[7:])
+except (AttributeError, KeyError, TypeError, ValueError):
+    sys.exit("Invalid GitHub release metadata.")
+') || die 'Cannot resolve the latest automated XVA.'
+    read -r tag xva_url xva_size xva_sha <<< "$selection"
+    echo "Automated XVA release: $tag"
+}
+# Verify a private copy so a later change to the input path cannot
+# substitute an unverified VM at import.
 check_xva() {
     [[ -f $1 && ! -L $1 && -r $1 && $(stat -c %s -- "$1") == "$xva_size" ]] ||
         die 'Expected a readable regular XVA of the pinned size. Symlinks are not supported.'
     [[ $(sha256sum < "$1" | cut -d' ' -f1) == "$xva_sha" ]] || die 'XVA SHA-256 mismatch.'
 }
 stage_xva() {
-    if [[ $xva_file == release ]]; then
+    if remote_xva; then
         fetch --max-time 900 --max-filesize "$xva_size" "$xva_url" -o "$tmp/appliance.xva" ||
             die 'XVA download failed.'
     else
@@ -641,8 +692,9 @@ import_xva() {
 echo "Host: $host_name ($host)   New VM: $name"
 echo "Disk SR: $(xe sr-param-get uuid="$disk_sr" param-name=name-label) ($disk_sr)"
 if [[ $mode == xva ]]; then
+    if [[ $xva_file == latest ]]; then resolve_latest_xva; fi
     [[ $xva_size =~ ^[1-9][0-9]*$ && $xva_sha =~ ^[0-9a-f]{64}$ ]] || die 'No pinned XVA release in this build.'
-    if [[ $xva_file == release ]]; then
+    if remote_xva; then
         echo "XVA: $xva_url"
     else
         check_xva "$xva_file"
