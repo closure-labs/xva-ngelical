@@ -43,7 +43,7 @@ This checks the C protocol logic and rebuilds twice, compares the output, verifi
    grep '  zealous-agent-0.1.0.iso$' SHA256SUMS | sha256sum -c -
    ```
 
-2. Upload the ISO to an accessible ISO SR and rescan it if needed. Finish [installing ZealOS](../README.md#eject-and-verify-disk-boot) first. Power off the guest, select the agent ISO in the existing DVD drive in slot 2 and start it on the prepared host. Keep the helper and system disks attached, with disk first in the boot order. Live media insertion returned a zero-block drive in testing. A cold start with the disc already present worked.
+2. Upload the ISO to an accessible ISO SR and rescan it if needed. Finish [installing ZealOS](../README.md#eject-and-verify-disk-boot) first. Power off the guest, select the agent ISO in the existing DVD drive in slot 2 and start it on the prepared host. Keep disk first and leave the original boot layout intact. Slot 0 stays empty with per-VM firmware or holds the read-only helper with stock firmware. The agent test used the helper layout. Live media insertion returned a zero-block drive in testing. A cold start with the disc already present worked.
 3. At the installed shell in XO Lite, enter each line separately. Capitalization matters. Check punctuation before pressing Enter. The console clipboard can drop shifted characters. Substitute the optical drive letter from `DriveRep;` if it differs.
 
    ```text
