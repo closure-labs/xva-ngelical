@@ -24,7 +24,7 @@ bash zealous.sh --import-xva ./zealos-2.03.122-xcp-ng-8.3.xva --disk-sr "<disk S
 
 1. Review the host, destination SR, boot method and digest. Type **YES** to proceed. The script uses a private temporary copy of the XVA. Allow room for the 31 MiB download on dom0 and a full 2 GiB virtual disk plus overhead on the SR. No ISO SR or template is needed.
 2. The script checks the exact size and SHA-256, prepares the [firmware](FIRMWARE.md), and calls `xe vm-import`. It requires one new halted VM and verifies the dedicated disk and empty tray. It sets host affinity, registers the new UUID, prepares the launcher and starts the VM on that host.
-3. Follow the printed XO Lite console link. Let Limine boot C. Press Space if the screen saver is active. Run `DriveRep;` at `C:/Home` for C and D, then `6-2;` for 4. A transient capacity warning or delay while probing the empty DVD is expected. Leave its tray empty. The installer and `--finish` are unnecessary.
+3. Follow the printed XO Lite console link. Let Limine boot C. Press Space if the screen saver is active. Run `DriveRep;` at `C:/Home` for C and D, then `6-2;` for 4. A transient capacity warning or delay while probing the empty DVD is expected. Leave its tray empty. If the console clipboard drops characters, type commands directly and check the spelling before pressing Enter. The installer and `--finish` are unnecessary.
 4. Keep the script path and VM UUID. If disconnected after configuration, run `bash zealous.sh --resume VM_UUID` on the same host. Inspect any partial import in XO before retrying. Setup leaves partially created objects available for inspection.
 
 To select stock XCP-ng firmware, append `--efi-helper`. Setup removes the imported override and adds the bundled read-only 8 MiB helper in slot 0. The same layout is selected automatically when the pool filters platform keys or the loader lacks the expected override support. A failed download or hash check stops setup. For disconnected use, bring the verified script and XVA and either [pre-stage the firmware](FIRMWARE.md#manual-staging-from-a-workstation) or choose the helper.
@@ -73,7 +73,11 @@ Use the [cold boot checks](FIRMWARE.md#4-verify-the-cold-start) and the XO conso
 
 ## What was tested
 
-On XCP-ng 8.3, a native export and re-import through `xe` preserved the per-VM firmware filename and allocated a new UUID. The release XVA then passed two disk boots with the DVD empty. The loader log confirmed the selected OVMF file on both boots. A file written at `C:/Home` survived the second start. The live test used isolated UUID markers alongside an existing launcher. See [test scope](DESIGN.md#what-was-tested).
+On XCP-ng 8.3, a native export and re-import through `xe` preserved the per-VM firmware filename and allocated a new UUID. The release XVA then passed two disk boots with the DVD empty. The loader log confirmed the selected OVMF file on both boots. A file written at `C:/Home` survived the second start.
+
+A second import downloaded the published XVA from GitHub with `--efi-helper`. The override was removed, Xen loaded stock `OVMF-release.fd` and the read-only helper reported `ZealOS SATA ready`. Both cold starts reached the desktop with the DVD empty. `DriveRep;` listed C and D and `2+2;` returned 4.
+
+Automatic selection for a filtered pool or a loader without override support was tested offline. The live tests used isolated UUID markers alongside an existing launcher. See [test scope](DESIGN.md#what-was-tested).
 
 For comparison, a firmware-only tar named `.ova` and two OVF appliances with a blank VMDK, one with an extra referenced firmware file and override property, all returned a premature end-of-file error from `xe vm-import` on the tested host. The [upstream XO importer](https://github.com/vatesfr/xen-orchestra/blob/fc9e1008adfc4cbd771311d1fa6369379bd9ceac/packages/xo-server/src/xapi/index.mjs#L774-L888) was also exercised locally with a simulated XAPI endpoint. The two OVF cases produced the same device and platform requests and converted disk contents. Neither staged firmware. This was a code-level XO test. The full XO web UI was not tested. See [XCP-ng import formats](https://docs.xcp-ng.org/vms/import-export/#formats).
 
