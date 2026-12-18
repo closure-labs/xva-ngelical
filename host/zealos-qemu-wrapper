@@ -1,0 +1,63 @@
+#!/bin/bash
+# XCP-ng 8.3 xenopsd invokes this with the domain ID first. Always exec
+# the vendor wrapper so it retains its normal sandbox and inherited FDs.
+vendor=/usr/lib64/xen/bin/qemu-wrapper
+reader=/usr/bin/xenstore-read
+vms=/etc/zealous/vms
+
+# Never select a VM by name, argument text, or a reusable Xen domain ID.
+# Treat a lookup error, an unexpected XenStore path, or no marker as opt-out.
+if ! [[ ${1-} =~ ^[1-9][0-9]{0,4}$ ]] || (( $1 >= 0x7ff0 )); then
+    exec "$vendor" "$@"
+fi
+if ! ref=$("$reader" "/local/domain/$1/vm" 2>/dev/null) ||
+   ! [[ $ref =~ ^/vm/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$ ]]; then
+    exec "$vendor" "$@"
+fi
+marker="$vms/${BASH_REMATCH[1]}"
+if [[ -L ${vms%/*} || -L $vms || -L $marker || ! -f $marker || -s $marker ]]; then
+    exec "$vendor" "$@"
+fi
+
+# Only the opted-in VM reaches here. Its RO boot helper is accessible via
+# Xen PV firmware. Expose only the system disk and DVD on the AHCI bus.
+disk='ide-hd,drive=ide0-hd1,bus=ide.0,unit=1'
+dvd='ide-cd,drive=ide1-cd0,bus=ide.1,unit=0'
+args=()
+disks=0
+dvds=0
+while (( $# )); do
+    if [[ $1 != -device || $# -lt 2 ]]; then
+        args+=("$1")
+        shift
+        continue
+    fi
+    dev=$2
+    shift 2
+    case $dev in
+        ide-hd,drive=ide0-hd0,*) continue ;;
+        "$disk"|"$disk",*)
+            dev="ide-hd,drive=ide0-hd1,bus=sata.0,unit=0${dev#"$disk"}"
+            (( ++disks ))
+            ;;
+        "$dvd"|"$dvd",*)
+            dev="ide-cd,drive=ide1-cd0,bus=sata.1,unit=0${dev#"$dvd"}"
+            (( ++dvds ))
+            ;;
+        *)
+            args+=(-device "$dev")
+            continue
+            ;;
+    esac
+    # Slot 2 is reserved for VGA. The guest EFI helper expects 00:0b.0.
+    if (( disks + dvds == 1 )); then
+        args+=(-device ich9-ahci,id=sata,addr=0x0b)
+    fi
+    args+=(-device "$dev")
+done
+
+if (( disks != 1 || dvds > 1 )); then
+    echo "zealous: unexpected disk layout for $ref. Check qemu-upstream-compat, disk slot 1 and DVD slot 2." >&2
+    exit 1
+fi
+exec "$vendor" "${args[@]}"
