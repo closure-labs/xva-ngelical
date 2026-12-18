@@ -1,0 +1,143 @@
+name: Build and publish ZealOS XVA
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new validated ISO digest as a GitHub release
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+concurrency:
+  group: zealous-xva
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      digest: ${{ steps.plan.outputs.digest }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        name: Check the official ISO and skip published digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+          ZEALOUS_RELEASE_JSON: ${{ runner.temp }}/zealos.json
+        run: |
+          set -euo pipefail
+          gh api repos/Zeal-Operating-System/ZealOS/releases/latest > "$ZEALOUS_RELEASE_JSON"
+          digest=$(python3 tools/appliance.py digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Upstream ISO SHA-256: $digest" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$PUBLISH" == true ]]; then
+            status=$(curl -sS -o "$RUNNER_TEMP/existing.json" -w '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/xva-auto-$digest")
+            case "$status" in
+              200)
+                echo "This ISO already has a release. No files changed." >> "$GITHUB_STEP_SUMMARY"
+                exit 0 ;;
+              404) ;;
+              *) echo "Could not check for an existing release (HTTP $status)" >&2; exit 1 ;;
+            esac
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CHECKPOINT_DISABLE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lock the source to the planned ISO
+        env:
+          ZEALOUS_RELEASE_JSON: ${{ runner.temp }}/zealos.json
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.plan.outputs.digest }}
+        run: |
+          gh api repos/Zeal-Operating-System/ZealOS/releases/latest > "$ZEALOUS_RELEASE_JSON"
+          test "$(python3 tools/appliance.py digest)" = "$EXPECTED"
+      - name: Install QEMU and checksum-pinned Packer
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y qemu-system-x86 qemu-utils ovmf libxxhash0
+          cd "$RUNNER_TEMP"
+          curl -fsSL --proto '=https' --retry 3 https://releases.hashicorp.com/packer/1.15.3/packer_1.15.3_linux_amd64.zip -o packer.zip
+          echo '9ed712c9a8f223c7985d7d21c6b65744bf1c66b8aca333232b96f5ae3fd9c90d  packer.zip' | sha256sum -c -
+          unzip -q packer.zip packer -d packer-bin
+          echo "$RUNNER_TEMP/packer-bin" >> "$GITHUB_PATH"
+      - name: Check image tools and template
+        run: |
+          python3 tests/appliance.py
+          python3 tests/publication.py
+          python3 tests/xva.py
+          packer fmt -check zealos.pkr.hcl
+          packer validate zealos.pkr.hcl
+      - name: Install from ISO, restore the XVA and boot with an empty DVD
+        timeout-minutes: 25
+        env:
+          ZEALOUS_RELEASE_JSON: ${{ runner.temp }}/zealos.json
+        run: |
+          packer build -color=false zealos.pkr.hcl
+          cd zealous-build/dist
+          sha256sum -c SHA256SUMS
+          cat BUILD.json
+      - name: Retain guest test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boot-evidence
+          path: zealous-build/evidence/*.png
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: Transfer only the verified release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validated-xva
+          path: zealous-build/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    needs: [plan, build]
+    if: >-
+      github.repository == 'closure-labs/zealous' &&
+      github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: validated-xva
+          path: release
+          digest-mismatch: error
+      - name: Recheck digests and publish the verified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.plan.outputs.digest }}
+        run: python3 tools/publish-xva.py --directory release --iso-sha256 "$EXPECTED"

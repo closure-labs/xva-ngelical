@@ -6,8 +6,11 @@ repo=$PWD
 box=$(mktemp -d)
 trap 'rm -rf -- "$box"' EXIT
 mapfile -t cmds < <(grep -h '^d=$(mktemp ' README.md FIRMWARE.md)
-[[ ${#cmds[@]} == 4 && ${cmds[2]} == "${cmds[0]} --launcher-only" ]]
-[[ ${cmds[1]} == "${cmds[0]} --import-xva release" && ${cmds[3]} == "${cmds[0]} --firmware-only" ]]
+args=("" " --import-xva latest" " --import-xva release" " --launcher-only" " --firmware-only")
+[[ ${#cmds[@]} == ${#args[@]} ]]
+for index in "${!args[@]}"; do
+    [[ ${cmds[index]} == "${cmds[0]}${args[index]}" ]]
+done
 # Emulate the published response, the temp directory and bash handoff.
 curl() {
     [[ $* =~ https://raw.githubusercontent.com/closure-labs/zealous/[0-9a-f]{40}/zealous.sh ]] || return 1
@@ -22,11 +25,8 @@ bash() {
     [[ $answer == interactive ]] || return 1
     touch "$box/called"
 }
-for index in 0 1 2 3; do
-    expected=zealous.sh
-    if (( index == 1 )); then expected+=' --import-xva release'; fi
-    if (( index == 2 )); then expected+=' --launcher-only'; fi
-    if (( index == 3 )); then expected+=' --firmware-only'; fi
+for index in "${!args[@]}"; do
+    expected="zealous.sh${args[index]}"
     # Only execute the fixed command grammar below, never arbitrary README text.
     hash=$(sha256sum zealous.sh | cut -d' ' -f1)
     ref=$(grep -oE '/[0-9a-f]{40}/zealous.sh' <<< "${cmds[index]}" | cut -d/ -f2)

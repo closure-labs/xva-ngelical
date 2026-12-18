@@ -1,6 +1,6 @@
 # Zealous
 
-Run [ZealOS](https://github.com/Zeal-Operating-System/ZealOS) in an XO-managed VM on XCP-ng 8.3. Choose a [fresh install from the latest ISO](#quick-start) for a custom disk size, or [import an installed XVA](#import-the-installed-xva) to boot straight into ZealOS 2.03.122. Both commands use `xe` and print an XO Lite console link.
+Run [ZealOS](https://github.com/Zeal-Operating-System/ZealOS) in an XO-managed VM on XCP-ng 8.3. Choose a [fresh install from the latest ISO](#quick-start) for a custom disk size, or boot straight into the [latest automated XVA](#latest-automated-xva) or [pinned 2.03.122 release](#import-the-installed-xva). All three commands use `xe` and print an XO Lite console link.
 
 **Experimental lab use only.** Setup installs a host-wide Xenopsd launcher with a per-VM UUID check. The first installation runs `xe-toolstack-restart`. Schedule a maintenance window, finish backups and migrations first, and expect XO Lite to disconnect briefly. A broken launcher can affect new VM starts on that host. Keep a separate management shell available. Read [how it works and how to roll back](DESIGN.md) before running it.
 
@@ -18,21 +18,33 @@ Both methods need the AHCI launcher. An ambiguous check, failed download or bad 
 **Fresh ISO install.** The script verifies the latest upstream hybrid ISO, registers it in the selected ISO library, creates a new VM and starts its installer. You choose when to partition the disk in the guest.
 
 ```bash
-d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/705313ff89a09440a7980c1f25f0cfde4f0a62a2/zealous.sh -o zealous.sh && echo '05d08e7a1f414daeb3f1c0704bfb0dacf0a8175e3de350bc3508e87762097711  zealous.sh' | sha256sum -c - && bash zealous.sh
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/6b3e99fdd494f759a1e954200fe8b40433c5ef89/zealous.sh -o zealous.sh && echo '8b7e2dea1b5a6c844419100c8c7958537bdbf5b1e141ed26bc72c478d6701054  zealous.sh' | sha256sum -c - && bash zealous.sh
 ```
 
-The command downloads a [pinned script](https://github.com/closure-labs/zealous/blob/705313ff89a09440a7980c1f25f0cfde4f0a62a2/zealous.sh) to a private directory, verifies its SHA-256, and runs it with your terminal available for prompts. Review the script before granting root access. The pin covers the installer script. ZealOS itself comes from the rolling upstream release. Save the printed script path and VM UUID for the finish step.
+The command downloads a [pinned script](https://github.com/closure-labs/zealous/blob/6b3e99fdd494f759a1e954200fe8b40433c5ef89/zealous.sh) to a private directory, verifies its SHA-256, and runs it with your terminal available for prompts. Review the script before granting root access. The pin covers the installer script. ZealOS itself comes from the rolling upstream release. Save the printed script path and VM UUID for the finish step.
 
 1. Review the selected storage. If you need to choose by SR name, follow [storage selection](#storage-selection) below. To preview without provisioning, append `--check` to the one-liner.
 2. At **System VDI size in GiB**, press **Enter** for **2 GiB** or enter a different whole number. Type **YES** at the separate provisioning prompt.
 3. Open the printed XO Lite console link and [continue in the guest](#continue-in-xo-lite). Skip the other setup examples once the VM is running.
 
-## Import the installed XVA
+## Latest automated XVA
 
-**Skip the installer.** This alternative downloads the [native XVA](https://github.com/closure-labs/zealous/releases/tag/zealos-2.03.122-xva1), verifies the appliance, imports it through `xe vm-import` and prepares the host for its new VM UUID. The VM has one vCPU, 1 GiB RAM, a fixed 2 GiB system disk, an empty DVD drive and no NIC. It needs no ISO SR. Append `--disk-sr "<disk SR label>"` to choose storage by name.
+[GitHub Actions](https://github.com/closure-labs/zealous/actions/workflows/zealos-xva.yml) checks for a new upstream ISO each day. Packer installs it on a clean 2 GiB disk, packages the VM and boots the disk restored from the XVA in QEMU with the DVD empty. Only a build that passes the disk and guest checks can appear in [Releases](https://github.com/closure-labs/zealous/releases). A failed build leaves the previous working download available.
+
+Run this on the target XCP-ng host. It selects the newest published `xva-auto-…` release. It shows the tag, URL and GitHub asset SHA-256 before confirmation, verifies the downloaded XVA, prepares the firmware and launcher, registers the new VM UUID and starts the guest through `xe`. Append `--disk-sr "<disk SR label>"` to choose the destination. No ISO SR is needed.
 
 ```bash
-d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/705313ff89a09440a7980c1f25f0cfde4f0a62a2/zealous.sh -o zealous.sh && echo '05d08e7a1f414daeb3f1c0704bfb0dacf0a8175e3de350bc3508e87762097711  zealous.sh' | sha256sum -c - && bash zealous.sh --import-xva release
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/6b3e99fdd494f759a1e954200fe8b40433c5ef89/zealous.sh -o zealous.sh && echo '8b7e2dea1b5a6c844419100c8c7958537bdbf5b1e141ed26bc72c478d6701054  zealous.sh' | sha256sum -c - && bash zealous.sh --import-xva latest
+```
+
+After **YES**, open the XO Lite link and check `DriveRep;` at `C:/Home`. Skip the installer and `--finish`. The script is pinned, while the XVA follows GitHub releases. This trusts the repository release publisher and GitHub's asset metadata. Use the next command if you need a fixed appliance digest. See [build and publication](BUILD.md) for the validation scope, manual runs and local rebuilds.
+
+## Import the installed XVA
+
+**Pinned ZealOS 2.03.122.** This alternative downloads the [native XVA](https://github.com/closure-labs/zealous/releases/tag/zealos-2.03.122-xva1), verifies the appliance, imports it through `xe vm-import` and prepares the host for its new VM UUID. The VM has one vCPU, 1 GiB RAM, a fixed 2 GiB system disk, an empty DVD drive and no NIC. It needs no ISO SR. Append `--disk-sr "<disk SR label>"` to choose storage by name.
+
+```bash
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/6b3e99fdd494f759a1e954200fe8b40433c5ef89/zealous.sh -o zealous.sh && echo '8b7e2dea1b5a6c844419100c8c7958537bdbf5b1e141ed26bc72c478d6701054  zealous.sh' | sha256sum -c - && bash zealous.sh --import-xva release
 ```
 
 Type **YES** after reviewing the host, disk SR and boot method. Open the printed console, let Limine start C and run `DriveRep;` at `C:/Home`. Skip the ISO prompts and `--finish`. A plain XVA import preserves the firmware **filename**. The launcher, VM UUID marker and firmware file live on the host. See [local files, manual native import and rebuilding](XVA.md) for details.
@@ -42,7 +54,7 @@ Type **YES** after reviewing the host, disk SR and boot method. Open the printed
 To prepare a host **without downloading an ISO, creating a guest or opting in any VM**, use this alternative. It still asks before installing the host launcher and restarting the toolstack. Repeating it with identical files skips the restart. It refuses conflicting launchers.
 
 ```bash
-d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/705313ff89a09440a7980c1f25f0cfde4f0a62a2/zealous.sh -o zealous.sh && echo '05d08e7a1f414daeb3f1c0704bfb0dacf0a8175e3de350bc3508e87762097711  zealous.sh' | sha256sum -c - && bash zealous.sh --launcher-only
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/6b3e99fdd494f759a1e954200fe8b40433c5ef89/zealous.sh -o zealous.sh && echo '8b7e2dea1b5a6c844419100c8c7958537bdbf5b1e141ed26bc72c478d6701054  zealous.sh' | sha256sum -c - && bash zealous.sh --launcher-only
 ```
 
 For additional hosts, follow the [pool cold-start checklist](DESIGN.md#pool-cold-starts). This command only prepares the current host. It does not modify other pool members.

@@ -1,10 +1,17 @@
 # Native ZealOS appliance for XCP-ng 8.3
 
-[Download the XVA](https://github.com/closure-labs/zealous/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva) · [Checksums and notices](https://github.com/closure-labs/zealous/releases/tag/zealos-2.03.122-xva1) · [One-line deployment](README.md#import-the-installed-xva)
+[Download the pinned XVA](https://github.com/closure-labs/zealous/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva) · [Checksums and notices](https://github.com/closure-labs/zealous/releases/tag/zealos-2.03.122-xva1) · [One-line deployment](README.md#import-the-installed-xva)
 
-This is a clean installation of ZealOS 2.03.122 with Limine 12.11.3, packaged before the first hard disk boot. It has one vCPU, 1 GiB fixed RAM, a 2 GiB disk with C and D, a read-only empty DVD drive and no network adapter. It uses UEFI with Secure Boot off. The guest agent is [optional](agent/README.md).
+The pinned release is a clean installation of ZealOS 2.03.122 with Limine 12.11.3, packaged before the first hard disk boot. It has one vCPU, 1 GiB fixed RAM, a 2 GiB disk with C and D, a read-only empty DVD drive and no network adapter. It uses UEFI with Secure Boot off. The guest agent is [optional](agent/README.md).
 
 **Importing the XVA alone does not prepare the host.** Native XVA carries the installed disk, VM settings and firmware filename. The Xen loader reads the actual firmware from the local host. ZealOS also needs an AHCI controller. Zealous installs a host-wide Xenopsd launcher and opts in the new VM by UUID. Each host that may run the VM needs [separate preparation](DESIGN.md#pool-cold-starts).
+
+## Choose a release
+
+- **Rolling**. [Deploy the latest automated XVA](README.md#latest-automated-xva) with `bash zealous.sh --import-xva latest`. Setup checks the first 100 [releases](https://github.com/closure-labs/zealous/releases), filters by the automated tag format and selects the newest public, non-prerelease build by publication time. It requires a single uploaded XVA with a matching repository URL, a valid size and a GitHub SHA-256. If metadata is missing or ambiguous, setup stops. The selected download is fixed before the confirmation prompt. This mode needs Python 2.7 or 3 on dom0.
+- **Pinned**. `--import-xva release` and `--import-xva FILE` keep the original 2.03.122 file hash and size embedded in the script. The fixed hashes and manual example below refer to this release only.
+
+Both paths use the same VM layout and host preparation. Every automated release includes `BUILD.json` with the exact upstream revision, ISO digest, OS and Limine versions, guest disk digest and XVA digest. For [an independent check](BUILD.md#verify-a-published-build), use the matching release files together. A new ISO may be available before its automated XVA passes validation.
 
 ## Import and start
 
@@ -29,7 +36,7 @@ bash zealous.sh --import-xva ./zealos-2.03.122-xcp-ng-8.3.xva --disk-sr "<disk S
 
 To select stock XCP-ng firmware, append `--efi-helper`. Setup removes the imported override and adds the bundled read-only 8 MiB helper in slot 0. The same layout is selected automatically when the pool filters platform keys or the loader lacks the expected override support. A failed download or hash check stops setup. For disconnected use, bring the verified script and XVA and either [pre-stage the firmware](FIRMWARE.md#manual-staging-from-a-workstation) or choose the helper.
 
-The importer deliberately accepts only this pinned appliance. For a different disk size or the latest rolling ZealOS build, use the [ISO installer](README.md#quick-start). Existing VDIs are never resized.
+Local-file import deliberately accepts only the original pinned appliance. For a different disk size or the latest rolling ZealOS build, use the [ISO installer](README.md#quick-start). Existing VDIs are never resized.
 
 ## Native import by hand
 
@@ -82,6 +89,8 @@ Automatic selection for a filtered pool or a loader without override support was
 For comparison, a firmware-only tar named `.ova` and two OVF appliances with a blank VMDK, one with an extra referenced firmware file and override property, all returned a premature end-of-file error from `xe vm-import` on the tested host. The [upstream XO importer](https://github.com/vatesfr/xen-orchestra/blob/fc9e1008adfc4cbd771311d1fa6369379bd9ceac/packages/xo-server/src/xapi/index.mjs#L774-L888) was also exercised locally with a simulated XAPI endpoint. The two OVF cases produced the same device and platform requests and converted disk contents. Neither staged firmware. This was a code-level XO test. The full XO web UI was not tested. See [XCP-ng import formats](https://docs.xcp-ng.org/vms/import-export/#formats).
 
 ## Verify or rebuild the appliance
+
+For an end-to-end build from the latest ISO, use [Packer and GitHub Actions](BUILD.md). The remaining instructions describe the original fixed release and low-level packaging tools.
 
 | Component | SHA-256 |
 | --- | --- |

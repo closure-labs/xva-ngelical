@@ -34,7 +34,7 @@ This optional step lets you verify the original Fedora package or prepare a host
 Use a Linux workstation with Bash, GNU coreutils, curl and a zstd-capable `bsdtar` (provided by `libarchive-tools` on Debian and Ubuntu). No root access is required. Keep the Fedora RPM off dom0. From a checkout, run `bash tools/fetch-xen-ovmf.sh`. Without a checkout, run this pinned command in a fresh directory.
 
 ```bash
-curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/705313ff89a09440a7980c1f25f0cfde4f0a62a2/tools/fetch-xen-ovmf.sh -o fetch-xen-ovmf.sh && echo '2ca24ff1f6fb1443196f9fadf8c53636cd6a85345a20eb46a284588523d361e8  fetch-xen-ovmf.sh' | sha256sum -c - && bash fetch-xen-ovmf.sh
+curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/6b3e99fdd494f759a1e954200fe8b40433c5ef89/tools/fetch-xen-ovmf.sh -o fetch-xen-ovmf.sh && echo '2ca24ff1f6fb1443196f9fadf8c53636cd6a85345a20eb46a284588523d361e8  fetch-xen-ovmf.sh' | sha256sum -c - && bash fetch-xen-ovmf.sh
 ```
 
 Check the extracted files before copying.
@@ -54,7 +54,7 @@ The script checks hashes. For an independent signature check, use a workstation 
 To prepare an additional host or check an existing copy, run this command as root on that host. It verifies the setup script and runs `--firmware-only`. This mode requires override support and asks for confirmation before staging a missing file. It leaves the launcher, VMs and storage repositories untouched and requires no toolstack restart.
 
 ```bash
-d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/705313ff89a09440a7980c1f25f0cfde4f0a62a2/zealous.sh -o zealous.sh && echo '05d08e7a1f414daeb3f1c0704bfb0dacf0a8175e3de350bc3508e87762097711  zealous.sh' | sha256sum -c - && bash zealous.sh --firmware-only
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/6b3e99fdd494f759a1e954200fe8b40433c5ef89/zealous.sh -o zealous.sh && echo '8b7e2dea1b5a6c844419100c8c7958537bdbf5b1e141ed26bc72c478d6701054  zealous.sh' | sha256sum -c - && bash zealous.sh --firmware-only
 ```
 
 With a verified script already present, run `bash zealous.sh --firmware-only`. Its only optional flag is `--yes` to skip confirmation. Look for `Verified firmware` and the full path. XAPI does not copy files between hosts. Follow the [pool checklist](DESIGN.md#pool-cold-starts) for the launcher and the VM's host-specific configuration.

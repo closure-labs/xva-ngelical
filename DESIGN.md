@@ -93,6 +93,8 @@ Wait for the host to reconnect. After confirming the stock wrapper is active, ar
 
 ## Build and verification
 
+The [automated XVA build](BUILD.md) runs the stock installer under QEMU with no NIC. It reconstructs the disk from the native XVA and boots a temporary overlay with a fresh UEFI variable store and an empty DVD. This checks the guest image before publication. The live XCP-ng tests below cover the original pinned appliance. Automatic builds have no pool credentials. They cannot verify host launchers or a particular Xen loader.
+
 On x86-64 Linux, run `sh efi/build.sh` with GCC, GNU binutils and Python 3. This produces BOOTX64.EFI and an 8 MiB raw MBR/FAT16 image. The bundled build used GCC 16.2. The SHA-256 of its uncompressed image is `d02de4183779c5d8d27e703f569ec43e34361a3c82dcfa7b796a3bffe7868ef3`. Compiler differences can change it. Verify the bundled image separately.
 
 ```bash
