@@ -61,4 +61,13 @@ bash tests/run.sh
 
 When deliberately replacing the tested image, review the build, regenerate the base64 file with `bzip2 -c efi/helper.img | base64 > efi/helper.img.bz2.b64`, update the expected digest in setup.sh, regenerate zealous.sh and retest. The setup process verifies the bundled image locally. For the ZealOS ISO it checks the byte count and SHA-256 in [upstream release metadata](https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest). Those values come from the same source as the ISO.
 
-The helper and equivalent manual VM settings reached the graphical installer on XCP-ng 8.3 with ZealOS 2.03.122. The generic launcher and both Bash entry points are tested with simulated Xen, storage, toolstack and download commands. The simulation does not establish that each new release or pool configuration will boot. See the [upstream installer](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Misc/OSInstall.ZC) for the two-pass installation workflow.
+### What was tested
+
+| Test | Result |
+| --- | --- |
+| Live XCP-ng 8.3 lab with the bundled EFI helper and the original single-UUID launcher | ZealOS 2.03.122 installed to C and D from the hybrid ISO. At Reboot Now the VM was powered off and the ISO ejected. With the tray verified empty, a cold start reached the graphical desktop and the C:/Home shell. |
+| Installed guest | `DriveRep;` showed both FAT32 partitions. `SATARep;` showed a QEMU hard disk on port 0 and an empty DVD on port 1. `2+2;` returned 4. The empty DVD can cause a transient ATAPI capacity warning or a delay during probing. |
+| Published standalone script on the same pool | Check mode selected both automatic and named SRs, identified a read-only share, verified the previously downloaded local ISO, and refused to replace the existing prototype launcher. |
+| Generalized launcher and complete provisioning flow | Tested offline with simulated Xen, SRs, downloads, restart and power transitions. The live lab was provisioned step by step. The generalized script has not yet provisioned a second live pool end to end. |
+
+Future upstream builds or host updates can change the results. See the [upstream installer](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Misc/OSInstall.ZC) for the two-pass installation workflow.

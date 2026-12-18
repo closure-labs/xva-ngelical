@@ -68,7 +68,7 @@ case $1 in
     pool-param-get)
         case $param in
             master) echo "$HOST_ID" ;;
-            default-SR) echo "$DISK_SR" ;;
+            default-SR) echo "${DEFAULT_DISK:-$DISK_SR}" ;;
             *) exit 1 ;;
         esac ;;
     sr-list)
@@ -87,11 +87,17 @@ case $1 in
                 echo "$DISK_SR"; exit 0 ;;
             ?*) exit 0 ;;
         esac
+        if [[ $* == *'content-type=user'* && $* == *shared=true* ]]; then echo "$DISK_SR"; exit 0; fi
         [[ $* == *'type=iso'* ]] || exit 1
         if [[ $* != *'is-tools-sr=false'* ]]; then echo "$TOOLS_SR,$ISO_SR"
         elif [[ $uuid == "$ISO_SR" ]]; then echo "$ISO_SR"
         elif [[ -z $uuid && $* == *shared=true* ]]; then echo "$ISO_SR${ALSO:-}"
         fi ;;
+    sr-create)
+        [[ $(arg device-config:location "$@") == "$LAB/var/opt/zealous-iso" &&
+            $(arg host-uuid "$@") == "$HOST_ID" &&
+            $(arg device-config:legacy_mode "$@") == true ]] || exit 1
+        echo "$EXTRA_SR" ;;
     sr-param-get)
         case $uuid:$param in
             "$DISK_SR":content-type) echo user ;;
@@ -103,7 +109,13 @@ case $1 in
     pbd-param-get) if [[ $* == *param-key=location* ]]; then echo '192.0.2.2:/iso'; fi ;;
     vm-list|task-list) ;;
     template-list) echo 00000000-0000-4000-8000-000000000012 ;;
-    vdi-list) if [[ -f $MOUNT/$ISO && $* == *"location=$ISO"* ]]; then echo "$ISO_VDI"; fi ;;
+    vdi-list)
+        library=$(arg sr-uuid "$@")
+        if [[ $library == "$ISO_SR" ]]; then folder=$MOUNT
+        elif [[ $library == "$EXTRA_SR" ]]; then folder="$LAB/var/opt/zealous-iso"
+        else exit 1
+        fi
+        if [[ -f $folder/$ISO && $* == *"location=$ISO"* ]]; then echo "$ISO_VDI"; fi ;;
     vm-install)
         [[ $* == *'template=00000000-0000-4000-8000-000000000012'* && $* == *"sr-uuid=$DISK_SR"* ]] || exit 1
         echo halted > "$LAB/power"; echo "$VM_ID" ;;
@@ -174,6 +186,9 @@ sed -e "s|/etc/|$LAB/etc/|g" -e "s|/usr/local/|$LAB/usr/local/|g" \
 simulate --list-srs || fail 'listing SRs'
 grep -Fq 'Lab disks' output && grep -Fq 'Training ISOs' output || fail 'missing SR choices'
 no_changes
+DEFAULT_DISK='<not in database>' simulate --check || fail 'unset default disk SR'
+grep -Fq "Lab disks ($DISK_SR)" output || fail 'attached shared disk SR fallback'
+no_changes
 simulate --check || fail 'preflight'
 no_changes
 simulate --check --iso-sr 'Training ISOs' --disk-sr 'Lab disks' || fail 'SR labels with spaces'
@@ -233,4 +248,14 @@ mv saved slot1
 ANSWER=YES simulate --finish "$VM_ID" || fail 'disk boot command'
 [[ $(cat power) == running && -f empty ]] || fail 'expected a running VM with DVD ejected'
 grep -Fq 'DriveRep;' output || fail 'missing disk verification instructions'
+if ANSWER=YES simulate --finish "$VM_ID"; then fail 'repeated finish on empty DVD'; fi
+if grep -q 'vm-shutdown' log; then fail 'stopped an already installed VM'; fi
+
+# A new local ISO choice must never move the existing shared image.
+rm slot0 slot1 slot2 empty
+MOUNT_OPTS=ro simulate --local-iso --yes --name 'Another guest' || fail 'local ISO creation'
+cmp asset var/opt/zealous-iso/"$ISO" || fail 'missing local ISO'
+cmp asset "$MOUNT/$ISO" || fail 'shared ISO changed'
+grep -Fq "xe sr-scan uuid=$EXTRA_SR" log || fail 'local ISO rescan'
+if grep -q '^xe-toolstack-restart' log; then fail 'restarted for identical installed launcher'; fi
 echo 'Setup tests passed'

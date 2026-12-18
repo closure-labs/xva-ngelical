@@ -11,8 +11,8 @@ Run as root in **dom0 on the XCP-ng 8.3 host that will run this guest**. Use SSH
 Download [zealous.sh](zealous.sh) into a private working directory and review it. This file includes the launcher, release parser and compressed EFI disk. The ISO comes from the official release at runtime. For repeatable deployments replace `main` in the URL with a reviewed commit SHA.
 
 ```bash
-mkdir -m 700 -p /var/tmp/zealous
-cd /var/tmp/zealous
+workdir=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$workdir" || exit 1
+echo "Save this working directory for the finish step: $workdir"
 curl -fLsS https://raw.githubusercontent.com/closure-labs/zealous/main/zealous.sh -o zealous.sh
 less zealous.sh
 bash zealous.sh --list-srs
@@ -74,7 +74,7 @@ SATARep;
 2+2;
 ```
 
-Check for C and D, the QEMU disk, and the result 4. A disk-only start still needs the helper. Start on the configured host every time. Host affinity alone does not prevent migration or failover.
+Check for C and D, the QEMU disk, and the result 4. The empty DVD probe can take several seconds. If the animated logo returns, move the mouse or press Space to dismiss the screensaver. A disk-only start still needs the helper. Start on the configured host every time. Host affinity alone does not prevent migration or failover.
 
 ## Troubleshooting and source
 
