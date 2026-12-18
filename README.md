@@ -1,53 +1,63 @@
 # Zealous
 
-Install [ZealOS](https://github.com/Zeal-Operating-System/ZealOS) in a new XO-managed VM on XCP-ng 8.3. Zealous verifies the latest hybrid ISO, registers it in an ISO library, creates the VM through `xe` and prints the XO Lite console link. You choose when to partition the disk in the guest.
-
-Choose one boot method before creating the VM. Both use the same AHCI launcher and the same guest installer.
-
-| Boot method | What to prepare | What stays attached after installation |
-| --- | --- | --- |
-| [Per-VM firmware](FIRMWARE.md) | Stage the verified Xen OVMF file on each eligible host. Pass `--ovmf-override zealous-xen-20261117-3.fc45.fd` when provisioning. | One system disk and an empty DVD drive. No EFI helper disk. |
-| [Bundled EFI helper](#quick-start) (default) | Use the one-liner below with stock XCP-ng firmware. | System disk, read-only 8 MiB helper and an empty DVD drive. |
+Run [ZealOS](https://github.com/Zeal-Operating-System/ZealOS) in an XO-managed VM on XCP-ng 8.3. Choose a [fresh install from the latest ISO](#quick-start) for a custom disk size, or [import an installed XVA](#import-the-installed-xva) to boot straight into ZealOS 2.03.122. Both commands use `xe` and print an XO Lite console link.
 
 **Experimental lab use only.** Setup installs a host-wide Xenopsd launcher with a per-VM UUID check. The first installation runs `xe-toolstack-restart`. Schedule a maintenance window, finish backups and migrations first, and expect XO Lite to disconnect briefly. A broken launcher can affect new VM starts on that host. Keep a separate management shell available. Read [how it works and how to roll back](DESIGN.md) before running it.
 
+Run **one** of the commands below as root over SSH or at the local console of the **XCP-ng 8.3 host that will run the guest**. Each verifies a pinned script before executing it. Review the script first. You need outbound HTTPS to GitHub, 1 GiB of guest RAM and space on an attached virtual disk SR. No clone or compiler is required.
+
+| Boot method | Selection | Disks after installation |
+| --- | --- | --- |
+| [Per-VM Xen firmware](FIRMWARE.md) | Default. After confirmation, setup downloads and verifies the firmware archive and image, stages the file beside the vendor firmware, and sets `platform:ovmf-override`. A verified existing file is reused. | One system disk and an empty DVD drive. |
+| [EFI helper](FIRMWARE.md#how-setup-chooses-the-boot-method) | Automatic when the pool filters platform keys or the Xen loader lacks the expected override support. Append `--efi-helper` to request it explicitly. | System disk, read-only 8 MiB helper and an empty DVD drive. |
+
+Both methods need the AHCI launcher. An ambiguous check, failed download or bad digest stops setup. The script leaves existing VMs and vendor firmware intact.
+
 ## Quick start
 
-Run as root over SSH or at the local console of the **XCP-ng 8.3 host that will run the guest**. On a pool, choose the target host before starting. The full command below installs the launcher, imports the latest ZealOS hybrid ISO, provisions the VM and prints its console URL. **No clone or compiler is required.**
+**Fresh ISO install.** The script verifies the latest upstream hybrid ISO, registers it in the selected ISO library, creates a new VM and starts its installer. You choose when to partition the disk in the guest.
 
 ```bash
-d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/ef683b8f4578a3eded6a69f167c17b4621e27bf7/zealous.sh -o zealous.sh && echo '789e365bc521679ee7658dc0b28eac9eab9411e75b9cf06488cc4f6990c1b76f  zealous.sh' | sha256sum -c - && bash zealous.sh
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/705313ff89a09440a7980c1f25f0cfde4f0a62a2/zealous.sh -o zealous.sh && echo '05d08e7a1f414daeb3f1c0704bfb0dacf0a8175e3de350bc3508e87762097711  zealous.sh' | sha256sum -c - && bash zealous.sh
 ```
 
-The command downloads a [pinned script](https://github.com/closure-labs/zealous/blob/ef683b8f4578a3eded6a69f167c17b4621e27bf7/zealous.sh) to a private directory, verifies its SHA-256, and runs it with your terminal available for prompts. Review the script before granting root access. The pin covers the installer script. ZealOS itself comes from the rolling upstream release. Save the printed script path and VM UUID for the finish step.
+The command downloads a [pinned script](https://github.com/closure-labs/zealous/blob/705313ff89a09440a7980c1f25f0cfde4f0a62a2/zealous.sh) to a private directory, verifies its SHA-256, and runs it with your terminal available for prompts. Review the script before granting root access. The pin covers the installer script. ZealOS itself comes from the rolling upstream release. Save the printed script path and VM UUID for the finish step.
 
 1. Review the selected storage. If you need to choose by SR name, follow [storage selection](#storage-selection) below. To preview without provisioning, append `--check` to the one-liner.
 2. At **System VDI size in GiB**, press **Enter** for **2 GiB** or enter a different whole number. Type **YES** at the separate provisioning prompt.
 3. Open the printed XO Lite console link and [continue in the guest](#continue-in-xo-lite). Skip the other setup examples once the VM is running.
 
-### Launcher only
+## Import the installed XVA
+
+**Skip the installer.** This alternative downloads the [native XVA](https://github.com/closure-labs/zealous/releases/tag/zealos-2.03.122-xva1), verifies the appliance, imports it through `xe vm-import` and prepares the host for its new VM UUID. The VM has one vCPU, 1 GiB RAM, a fixed 2 GiB system disk, an empty DVD drive and no NIC. It needs no ISO SR. Append `--disk-sr "<disk SR label>"` to choose storage by name.
+
+```bash
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/705313ff89a09440a7980c1f25f0cfde4f0a62a2/zealous.sh -o zealous.sh && echo '05d08e7a1f414daeb3f1c0704bfb0dacf0a8175e3de350bc3508e87762097711  zealous.sh' | sha256sum -c - && bash zealous.sh --import-xva release
+```
+
+Type **YES** after reviewing the host, disk SR and boot method. Open the printed console, let Limine start C and run `DriveRep;` at `C:/Home`. Skip the ISO prompts and `--finish`. A plain XVA import preserves the firmware **filename**. The launcher, VM UUID marker and firmware file live on the host. See [local files, manual native import and rebuilding](XVA.md) for details.
+
+## Launcher only
 
 To prepare a host **without downloading an ISO, creating a guest or opting in any VM**, use this alternative. It still asks before installing the host launcher and restarting the toolstack. Repeating it with identical files skips the restart. It refuses conflicting launchers.
 
 ```bash
-d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/ef683b8f4578a3eded6a69f167c17b4621e27bf7/zealous.sh -o zealous.sh && echo '789e365bc521679ee7658dc0b28eac9eab9411e75b9cf06488cc4f6990c1b76f  zealous.sh' | sha256sum -c - && bash zealous.sh --launcher-only
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/705313ff89a09440a7980c1f25f0cfde4f0a62a2/zealous.sh -o zealous.sh && echo '05d08e7a1f414daeb3f1c0704bfb0dacf0a8175e3de350bc3508e87762097711  zealous.sh' | sha256sum -c - && bash zealous.sh --launcher-only
 ```
 
 For additional hosts, follow the [pool cold-start checklist](DESIGN.md#pool-cold-starts). This command only prepares the current host. It does not modify other pool members.
 
 ## System disk size
 
-**2 GiB** was verified through installation and cold boot. The [ZealOS installation guide](https://zeal-operating-system.github.io/Doc/Install.DD.html) recommends a couple of gigabytes. Its [VM installer](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Misc/OSInstall.ZC#L268-L336) divides the disk roughly equally between C and D and installs to both. The default gives each about 1 GiB. For example, request 8 GiB to give each about 4 GiB.
+For a fresh ISO installation, **2 GiB** was verified through installation and cold boot. The [ZealOS installation guide](https://zeal-operating-system.github.io/Doc/Install.DD.html) recommends a couple of gigabytes. Its [VM installer](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Misc/OSInstall.ZC#L268-L336) divides the disk roughly equally between C and D and installs to both. The default gives each about 1 GiB. For example, request 8 GiB to give each about 4 GiB.
 
 - `--disk-gib 8` sets the new system VDI to 8 GiB and skips only the size prompt. It never resizes an existing disk. The optional read-only EFI helper stays at 8 MiB.
-- The accepted input is 1–2040 whole GiB, without a unit suffix. This is an input range, not a guarantee of guest compatibility. Only 2 GiB was tested end to end. The upper guard follows the [XCP-ng VHD limit](https://docs.xcp-ng.org/installation/requirements/#storage). Check free space, quotas and the SR's own limits before provisioning.
+- The accepted input is 1–2040 whole GiB, without a unit suffix. Only 2 GiB was tested end to end. The upper guard follows the [XCP-ng VHD limit](https://docs.xcp-ng.org/installation/requirements/#storage). Check free space, quotas and the SR's own limits before provisioning.
 - `--check` and `--yes` use 2 GiB unless you supply `--disk-gib`. Only `--yes` approves changes automatically. Neither flag answers guest prompts or approves a forced shutdown.
 
 ## Storage selection
 
-You need outbound HTTPS to GitHub, the stock **Other install media** template, 1 GiB of guest RAM and space for the selected disk, optional helper, storage overhead and ISO. The quick start leaves you in the download directory. From there, run `bash zealous.sh --list-srs` to see names and UUIDs. If you prefer to inspect the code first, use the quick-start line with its final `bash zealous.sh` replaced by `less zealous.sh`.
-
-**Using per-VM firmware?** Append `--ovmf-override zealous-xen-20261117-3.fc45.fd` to every preflight and new VM command in this section, including automatic selection and `--local-iso`. Omitting it creates a helper disk during setup.
+ISO installation requires the stock **Other install media** template and room for the ISO, VDI, storage overhead and any helper. The quick start leaves you in the download directory. From there, run `bash zealous.sh --list-srs` to see names and UUIDs. If you prefer to inspect the code first, use the quick-start line with its final `bash zealous.sh` replaced by `less zealous.sh`.
 
 Use the **exact SR names** from the listing, with quotes around spaces. Replace the angle-bracketed placeholders with your own labels. UUIDs also work. Run the check first, review the host, both SRs and the download URL, then run the same command without `--check`.
 

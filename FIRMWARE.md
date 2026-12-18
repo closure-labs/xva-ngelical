@@ -1,17 +1,40 @@
 # Per-VM Xen firmware on XCP-ng 8.3
 
-This optional path is for a **new XO-managed VM**. It keeps the Zealous AHCI launcher and replaces the helper disk with a per-VM UEFI image. The VM still needs an empty DVD drive after installation. Existing guests keep their boot layout. This experimental setup uses third-party firmware and requires Secure Boot to remain off for the ZealOS guest.
+The [quick start](README.md#quick-start) and [XVA import](XVA.md) automatically prepare Xen OVMF firmware for each new ZealOS VM on supported hosts. **You can skip manual staging.** The firmware initializes the SATA ports, so the VM needs just one system disk and a DVD drive. Both boot methods still require the Zealous AHCI launcher. This experimental setup uses third-party firmware. Keep Secure Boot off for this guest.
 
 **[Verified on XCP-ng 8.3](DESIGN.md#what-was-tested)** with ZealOS 2.03.122, a 2 GiB system disk and the exact Fedora image below. The guest installed to C and D, booted from disk twice with the DVD empty and retained a test file across a cold start. The installer can spend several minutes copying a single file on each partition.
 
-[XCP-ng's firmware loader](https://github.com/xcp-ng-rpms/xen/blob/8.3/SOURCES/xenguest.patch#L1752-L1847) accepts a filename beside the default OVMF image and refuses symlinks. A pool that filters platform keys cannot use this procedure. Leave the pool setting alone and use the [helper disk](README.md#quick-start) if the preflight rejects it.
+## How setup chooses the boot method
+
+[XCP-ng's firmware loader](https://github.com/xcp-ng-rpms/xen/blob/8.3/SOURCES/xenguest.patch#L1752-L1847) accepts a filename beside the default OVMF image and refuses symlinks. Setup checks the pool's `platform_filter` restriction through XAPI and looks for both `platform/ovmf-override` and `/usr/share/edk2/OVMF-release.fd` in the installed `/usr/libexec/xen/bin/xenguest`. This is a preliminary compatibility check. [Verify the actual boot](#4-verify-the-cold-start) in XO.
+
+| Choice | What happens on a new VM or XVA import |
+| --- | --- |
+| Default | With `platform_filter=false` and both strings present, setup selects the pinned Xen firmware. If the pool filters platform keys or the loader lacks either string, setup prints `EFI helper fallback` with the reason and adds an 8 MiB EFI helper disk in slot 0 using stock firmware. |
+| `--efi-helper` | Always use the stock firmware and EFI helper disk. Skip the override check and firmware download. |
+| `--ovmf-override zealous-xen-20261117-3.fc45.fd` | Require the tested image. Download it if missing. Stop if the override is unavailable. |
+| `--ovmf-override FILENAME` with another filename | Require a file already staged in `/usr/share/edk2`. Supply a simple filename without a path. Verify the displayed SHA-256 against a trusted source before confirming. Setup records the digest for later checks. |
+
+Choose at most one boot flag. For an ISO installation, `bash zealous.sh --check` previews the decision without downloading or staging firmware. The script stops on an uncertain compatibility result, download failure or failed integrity check. Existing VMs retain their original boot layout.
+
+## What setup downloads
+
+After confirmation, setup fetches the [Zealous firmware archive](https://github.com/closure-labs/zealous/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz) over HTTPS if the tested file is missing. It verifies the archive SHA-256, extracts just the named `.fd` into a private directory, checks its SHA-256, and publishes it under `/usr/share/edk2` with mode 0644. It verifies the installed file again. Setup reuses an existing verified copy and never overwrites a file. Vendor firmware stays in place.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `edk2-ovmf-xen-20261117-3.fc45.noarch.rpm` | `cfcbd0dd7f2a924322b6950a7c4f182f6de655ab91febf791236b373f0c87e53` |
+| `zealous-xen-20261117-3.fc45.tar.gz` | `ee4fdd108b2c1cf5218fb09ac67cc145926e02a0f09f2d64c15a29ea62bd6e55` |
+| `zealous-xen-20261117-3.fc45.fd` (4 MiB) | `2ad8e592474423bc13054d4204827e7167a7af05a8492f06062b340a99e4b8da` |
 
 ## 1. Extract and verify on a workstation
+
+This optional step lets you verify the original Fedora package or prepare a host without access to GitHub. For automatic staging alone, skip to [step 2](#2-stage-one-file-on-the-target-host).
 
 Use a Linux workstation with Bash, GNU coreutils, curl and a zstd-capable `bsdtar` (provided by `libarchive-tools` on Debian and Ubuntu). No root access is required. Keep the Fedora RPM off dom0. From a checkout, run `bash tools/fetch-xen-ovmf.sh`. Without a checkout, run this pinned command in a fresh directory.
 
 ```bash
-curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/ef683b8f4578a3eded6a69f167c17b4621e27bf7/tools/fetch-xen-ovmf.sh -o fetch-xen-ovmf.sh && echo '2ca24ff1f6fb1443196f9fadf8c53636cd6a85345a20eb46a284588523d361e8  fetch-xen-ovmf.sh' | sha256sum -c - && bash fetch-xen-ovmf.sh
+curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/705313ff89a09440a7980c1f25f0cfde4f0a62a2/tools/fetch-xen-ovmf.sh -o fetch-xen-ovmf.sh && echo '2ca24ff1f6fb1443196f9fadf8c53636cd6a85345a20eb46a284588523d361e8  fetch-xen-ovmf.sh' | sha256sum -c - && bash fetch-xen-ovmf.sh
 ```
 
 Check the extracted files before copying.
@@ -22,14 +45,23 @@ Check the extracted files before copying.
 
 The script fetches the signed [Fedora 45 Xen build from Koji](https://kojipkgs.fedoraproject.org/packages/edk2/20261117/3.fc45/data/signed/f577861e/noarch/edk2-ovmf-xen-20261117-3.fc45.noarch.rpm) with a [Fedora updates mirror](https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/Packages/e/edk2-ovmf-xen-20261117-3.fc45.noarch.rpm) as fallback. It verifies the pinned RPM digest before extracting `./usr/share/edk2/xen/OVMF.fd`, checks the image digest and retains the RPM and its license files. It refuses to replace an existing output directory. For offline extraction, give the script the local RPM path as its sole argument.
 
-| Artifact | SHA-256 |
-| --- | --- |
-| `edk2-ovmf-xen-20261117-3.fc45.noarch.rpm` | `cfcbd0dd7f2a924322b6950a7c4f182f6de655ab91febf791236b373f0c87e53` |
-| `zealous-xen-20261117-3.fc45.fd` (4 MiB) | `2ad8e592474423bc13054d4204827e7167a7af05a8492f06062b340a99e4b8da` |
-
-The script checks hashes. For an independent signature check, use a workstation whose RPM keyring trusts the [Fedora 45 signing key](https://fedoraproject.org/en/security/) with fingerprint `4F50 A611 4CD5 C697 6A7F 1179 655A 4B02 F577 861E`. Run `rpmkeys --checksig --verbose zealous-xen-20261117-3.fc45/edk2-ovmf-xen-20261117-3.fc45.noarch.rpm` and check that the signature and payload digest pass. An unknown key is not a verified signature.
+The script checks hashes. For an independent signature check, use a workstation whose RPM keyring trusts the [Fedora 45 signing key](https://fedoraproject.org/en/security/) with fingerprint `4F50 A611 4CD5 C697 6A7F 1179 655A 4B02 F577 861E`. Run `rpmkeys --checksig --verbose zealous-xen-20261117-3.fc45/edk2-ovmf-xen-20261117-3.fc45.noarch.rpm` and check that the signature and payload digest pass. If the key is unknown, establish trust in the Fedora signing key before relying on the result.
 
 ## 2. Stage one file on the target host
+
+### Automatic staging only
+
+To prepare an additional host or check an existing copy, run this command as root on that host. It verifies the setup script and runs `--firmware-only`. This mode requires override support and asks for confirmation before staging a missing file. It leaves the launcher, VMs and storage repositories untouched and requires no toolstack restart.
+
+```bash
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/705313ff89a09440a7980c1f25f0cfde4f0a62a2/zealous.sh -o zealous.sh && echo '05d08e7a1f414daeb3f1c0704bfb0dacf0a8175e3de350bc3508e87762097711  zealous.sh' | sha256sum -c - && bash zealous.sh --firmware-only
+```
+
+With a verified script already present, run `bash zealous.sh --firmware-only`. Its only optional flag is `--yes` to skip confirmation. Look for `Verified firmware` and the full path. XAPI does not copy files between hosts. Follow the [pool checklist](DESIGN.md#pool-cold-starts) for the launcher and the VM's host-specific configuration.
+
+### Manual staging from a workstation
+
+Use the file from step 1 if the host cannot fetch the archive. Check that `/usr/share/edk2` is a real directory owned by root, with group and other write permissions disabled.
 
 On the chosen host as root, create a private transfer directory and keep this shell open.
 
@@ -70,22 +102,17 @@ Expect a regular file, root ownership, mode 644, one link and an OK hash. Once v
 
 ## 3. Create a managed VM
 
-Run **one** of the following options as root on the prepared XCP-ng host. The first installation of the AHCI launcher runs `xe-toolstack-restart` and can briefly disconnect XO. Use a maintenance window. An existing custom launcher requires manual review. The script refuses to overwrite it.
+Follow the [quick start](README.md#quick-start) for an ISO installation or [import the appliance](XVA.md). The first installation of the AHCI launcher runs `xe-toolstack-restart` and can briefly disconnect XO. Use a maintenance window. Setup stops if it finds a conflicting custom launcher.
 
-**Without a checkout**, paste this one-liner. It downloads and verifies the script before asking for the system disk size and confirmation. Append `--check` for a preview or add [SR labels](README.md#storage-selection) at the end.
-
-```bash
-d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/ef683b8f4578a3eded6a69f167c17b4621e27bf7/zealous.sh -o zealous.sh && echo '789e365bc521679ee7658dc0b28eac9eab9411e75b9cf06488cc4f6990c1b76f  zealous.sh' | sha256sum -c - && bash zealous.sh --ovmf-override zealous-xen-20261117-3.fc45.fd
-```
-
-**With the script already downloaded**, use these commands in the script directory. Add the same storage options to both lines if needed.
+To require the tested firmware for an ISO installation, use the following commands in the verified script directory. Add the same [storage options](README.md#storage-selection) to both lines if needed.
 
 ```bash
+fw=zealous-xen-20261117-3.fc45.fd
 bash zealous.sh --check --ovmf-override "$fw"
 bash zealous.sh --ovmf-override "$fw"
 ```
 
-Setup sets `platform:ovmf-override` through XAPI, leaves slot 0 unused, and attaches the system disk to slot 1 and DVD to slot 2. Follow [the guest prompts](README.md#continue-in-xo-lite) and use the printed `--finish` command at **Reboot Now**. The finish and resume steps use the saved firmware record. Leave the DVD attached with its tray empty.
+In firmware mode, setup sets `platform:ovmf-override` through XAPI, leaves slot 0 unused, and attaches the system disk to slot 1 and DVD to slot 2. For an ISO installation, follow [the guest prompts](README.md#continue-in-xo-lite) and use the printed `--finish` command at **Reboot Now**. The XVA already contains an installed system. Leave the DVD attached with its tray empty for disk boot. Both `--finish` and `--resume` use the saved device and firmware records without downloading firmware or changing layouts.
 
 ## 4. Verify the cold start
 
@@ -107,12 +134,19 @@ grep -F "xenguest-$domid-build" /var/log/daemon.log | grep -F "Loaded OVMF from 
 
 The guest console is the final check. Let Limine boot the default C entry. Dismiss the splash if necessary. Run `DriveRep;` at `C:/Home` to confirm C and D and `2+2;` to confirm an interactive shell. Type the plus sign directly if the XO clipboard drops it. A stored platform key or running power state alone cannot prove disk boot.
 
-## Recovery and removal
+## Troubleshooting and removal
 
-- If the VM fails after a host move or update, keep the system VDI intact. Restore the exact image and verified launcher on that host, or start the halted VM on a prepared host. Check the filename and digest on every eligible host. XAPI does not distribute this file. Follow the [pool checklist](DESIGN.md#pool-cold-starts) with one shared system VDI, the firmware on each host and no slot 0 helper.
-- To return to the helper workflow, provision a separate VM without `--ovmf-override`. Preserve the original VM and disk until any needed data has been backed up and the replacement verified. Removing just the platform key leaves a firmware-mode VM without its port initializer. Automatic conversion between layouts is outside this procedure.
-- Before retiring a firmware version, review `xe vm-list params=uuid,name-label,platform` and check halted guests, templates, snapshots and restore plans. Archive the uniquely named firmware only after nothing depends on it. Leave the vendor firmware and any launcher serving other guests in place. Keep exact copies for disaster recovery.
+- **Override unavailable.** Keep the pool setting intact. Use the default fallback or choose `--efi-helper` for a new VM. If the restriction query fails or returns an ambiguous result, check XAPI connectivity and the pool restrictions. A missing or unusable loader, stock firmware or firmware directory requires host repair before either boot method can run.
+- **Download failed.** Check HTTPS access to GitHub release assets, then retry. For a host without access, use steps 1 and 2 to stage the image manually.
+- **Hash, permission or link check failed.** Stop and verify the source and destination against the table above. Check the file with the commands in step 2. Review which VMs depend on an existing file before moving it or repairing permissions. Never substitute a different build under the pinned filename.
+- **Boot failed after a host move or update.** Keep the system VDI intact. Restore the exact image and verified launcher on that host, or start the halted VM on a prepared host. Check the filename and digest on every eligible host. Repeat the cold-start checks above.
+- **Switching to the helper disk.** Provision a separate VM with `--efi-helper`. Preserve the original VM and disk until you have backed up any needed data and verified the replacement. Removing just the platform key leaves a firmware-mode VM without its port initializer.
+- **Retiring a firmware version.** Review `xe vm-list params=uuid,name-label,platform` and check halted guests, templates, snapshots and restore plans. Archive the uniquely named firmware only after nothing depends on it. Leave the vendor firmware and any launcher serving other guests in place. Keep exact copies for disaster recovery.
 
 ## Origin and license notices
 
-[Fedora's edk2-ovmf-xen package](https://packages.fedoraproject.org/pkgs/edk2/edk2-ovmf-xen/) builds the Xen variant of [TianoCore EDK II](https://github.com/tianocore/edk2). Fedora declares `Apache-2.0 AND BSD-2-Clause-Patent AND BSD-4-Clause AND ISC AND LicenseRef-Fedora-Public-Domain` for this package. Preserve the extracted `licenses/` directory and applicable notices with any redistribution. This repository provides the extraction script. The packaged firmware comes from Fedora.
+[Fedora's edk2-ovmf-xen package](https://packages.fedoraproject.org/pkgs/edk2/edk2-ovmf-xen/) builds the Xen variant of [TianoCore EDK II](https://github.com/tianocore/edk2). The Zealous archive contains Fedora's unchanged `OVMF.fd` under a versioned filename, [NOTICE.txt](tools/OVMF-NOTICE.txt), the four Fedora license files and `SHA256SUMS`. To rebuild it on a workstation from the repository root, run `bash tools/package-xen-ovmf.sh /path/to/verified.rpm` with GNU tar, gzip and the tools from step 1.
+
+Fedora declares `Apache-2.0 AND BSD-2-Clause-Patent AND BSD-4-Clause AND ISC AND LicenseRef-Fedora-Public-Domain` for this package. Preserve the extracted `licenses/` directory and applicable notices with any redistribution.
+
+This product includes software developed by Intel Corporation and its contributors.
