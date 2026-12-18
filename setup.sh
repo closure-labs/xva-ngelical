@@ -6,6 +6,10 @@ root=$(cd "$(dirname "$0")" && pwd)
 conf=/etc/xenopsd.conf.d/90-zealous.conf
 launcher=/usr/local/sbin/zealous-qemu-wrapper
 state=/etc/zealous
+firmware_dir=/usr/share/edk2
+tested_ovmf=zealous-xen-20261117-3.fc45.fd
+tested_ovmf_sha=2ad8e592474423bc13054d4204827e7167a7af05a8492f06062b340a99e4b8da
+ovmf= ovmf_sha=
 inventory=/etc/xensource-inventory
 api=https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest
 helper_sha=d02de4183779c5d8d27e703f569ec43e34361a3c82dcfa7b796a3bffe7868ef3
@@ -31,15 +35,21 @@ choose_size() {
         done
     fi
     disk_gib=${disk_gib:-$default_gib}
-    echo "System VDI: $disk_gib GiB. Read-only UEFI helper: 8 MiB."
+    if [[ -n $ovmf ]]; then
+        echo "System VDI: $disk_gib GiB. Per-VM firmware: $ovmf. No helper disk."
+    else
+        echo "System VDI: $disk_gib GiB. Read-only UEFI helper: 8 MiB."
+    fi
 }
 usage() {
     cat <<HELP
-bash $script [--check] [--name NAME] [--disk-gib N] [--iso-sr LABEL_OR_UUID | --local-iso] [--disk-sr LABEL_OR_UUID] [--yes]
+bash $script [--check] [--name NAME] [--disk-gib N] [--iso-sr LABEL_OR_UUID | --local-iso] [--disk-sr LABEL_OR_UUID] [--ovmf-override FILENAME] [--yes]
 bash $script --launcher-only [--yes]
 bash $script --resume VM_UUID
 bash $script --finish VM_UUID
 --disk-gib N     System disk in whole GiB, 1-$max_gib. Default $default_gib. Skips size prompt.
+--ovmf-override FILENAME  Use a SATA-capable Xen OVMF file in $firmware_dir.
+                          Omits the helper disk. The AHCI launcher is still needed.
 --launcher-only  Prepare only this host. No VM, SR, or UUID marker is created.
 --list-srs   Show pool ISO libraries and disk SRs by name and UUID.
 --check      Inspect storage, release and host without provisioning.
@@ -71,6 +81,7 @@ while (( $# )); do
         --disk-gib) disk_gib=${2:?missing size in GiB}
             valid_size "$disk_gib" || die "Use a whole number from 1 to $max_gib for --disk-gib."
             shift ;;
+        --ovmf-override) ovmf=${2:?missing firmware filename}; shift ;;
         --launcher-only) set_mode launcher ;;
         --name) name=${2:?missing name}; shift ;;
         --iso-sr) iso_sr=${2:?missing ISO SR}; shift ;;
@@ -86,6 +97,9 @@ while (( $# )); do
 done
 if [[ $mode != setup && $mode != check && -n $disk_gib ]]; then
     die '--disk-gib applies only to a new VM or its preflight. Existing disks are never resized.'
+fi
+if [[ $mode != setup && $mode != check && -n $ovmf ]]; then
+    die '--ovmf-override applies only to a new VM or its preflight. Resume and finish use the recorded firmware.'
 fi
 [[ $EUID == 0 ]] || die 'Run on the chosen XCP-ng host as root.'
 [[ -r $inventory ]] || die 'Cannot locate XCP-ng inventory.'
@@ -154,14 +168,66 @@ install_launcher() {
     fi
 }
 power() { xe vm-param-get uuid="$vm" param-name=power-state; }
+# Some xe builds return the whole map even when param-key is specified.
+map_value() {
+    if [[ $2 == *:* ]]; then
+        tr ';' '\n' <<< "$2" | sed -n "s/^[[:space:]]*$1[[:space:]]*:[[:space:]]*\\([^[:space:]]*\\)[[:space:]]*$/\\1/p"
+    else
+        printf '%s\n' "$2"
+    fi
+}
+check_firmware() {
+    local path="$firmware_dir/$ovmf" hash filter uid links perms
+    [[ $ovmf =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}$ ]] ||
+        die "Use a simple filename in $firmware_dir for --ovmf-override."
+    [[ ! -L $path && -f $path && -r $path && -s $path ]] ||
+        die "Expected a readable, nonempty, regular firmware file at $path. Symlinks are not supported."
+    IFS=: read -r uid links perms < <(stat -c '%u:%h:%a' "$path") || die "Cannot inspect $path."
+    [[ $uid == 0 && $links == 1 && $perms =~ ^[0-7]{3,4}$ ]] && (( (8#$perms & 0022) == 0 )) ||
+        die 'Firmware must be root-owned, single-linked and not writable by group or others.'
+    filter=$(xe pool-param-get uuid="$pool" param-name=restrictions param-key=platform_filter) ||
+        die 'Cannot check platform_filter for the OVMF override.'
+    [[ $(map_value platform_filter "$filter") == false ]] ||
+        die 'OVMF override requires platform_filter=false. Use the helper disk on this pool.'
+    hash=$(sha256sum "$path" | cut -d' ' -f1)
+    [[ $hash =~ ^[a-f0-9]{64}$ ]] || die "Cannot verify SHA-256 of $path."
+    [[ $ovmf != "$tested_ovmf" || $hash == "$tested_ovmf_sha" ]] ||
+        die "SHA-256 mismatch for $tested_ovmf. Check the firmware source and staging steps."
+    [[ -z $ovmf_sha || $hash == "$ovmf_sha" ]] || die 'The recorded OVMF firmware has changed.'
+    ovmf_sha=$hash
+}
+check_running_firmware() {
+    [[ -n $ovmf ]] || return 0
+    local domid
+    domid=$(xe vm-param-get uuid="$vm" param-name=dom-id)
+    [[ $domid =~ ^[1-9][0-9]*$ && $(/usr/bin/xenstore-read "/local/domain/$domid/vm") == "/vm/$vm" ]] ||
+        die 'Cannot verify this running VM on the local host.'
+    [[ $(/usr/bin/xenstore-read "/local/domain/$domid/platform/ovmf-override") == "$ovmf" ]] ||
+        die 'Cannot verify the firmware override in XenStore. Inspect the VM in XO.'
+}
 verify_vm() {
     uuid "$vm" && [[ -f $state/vms/$vm && ! -L $state/vms/$vm &&
-        ! -s $state/vms/$vm && -f $state/$vm.devices ]] ||
+        ! -s $state/vms/$vm && -f $state/$vm.devices && ! -L $state/$vm.devices ]] ||
         die 'No complete local setup for this VM.'
-    read -r owner helper_vbd system_vbd dvd < "$state/$vm.devices"
+    local owner helper_vbd system_vbd extra slot=0 id slot0 platform
+    read -r owner helper_vbd system_vbd dvd ovmf ovmf_sha extra < "$state/$vm.devices"
     [[ $owner == "$host" ]] && check_launcher || die 'Wrong host or changed launcher.'
-    local slot=0 id
-    for id in "$helper_vbd" "$system_vbd" "$dvd"; do
+    local devices=("$system_vbd" "$dvd")
+    if [[ $helper_vbd == - ]]; then
+        [[ -n $ovmf && $ovmf_sha =~ ^[a-f0-9]{64}$ && -z $extra ]] || die 'Invalid firmware record.'
+        check_firmware
+        platform=$(xe vm-param-get uuid="$vm" param-name=platform param-key=ovmf-override) ||
+            die 'Cannot read the VM firmware override.'
+        [[ $(map_value ovmf-override "$platform") == "$ovmf" ]] ||
+            die 'VM firmware override differs from the recorded filename.'
+        slot0=$(xe vbd-list vm-uuid="$vm" userdevice=0 --minimal) || die 'Cannot check slot 0.'
+        [[ -z $slot0 ]] || die 'Unexpected attachment at slot 0. Firmware override requires an unused slot 0.'
+        slot=1
+    else
+        [[ -z $ovmf ]] || die 'Invalid helper disk record.'
+        devices=("$helper_vbd" "${devices[@]}")
+    fi
+    for id in "${devices[@]}"; do
         uuid "$id" && [[ $(xe vbd-list vm-uuid="$vm" userdevice="$slot" --minimal) == "$id" ]] ||
             die "Unexpected attachment at slot $slot. Inspect the VM manually."
         slot=$((slot+1))
@@ -173,6 +239,7 @@ start() {
         xe vm-start uuid="$vm" on="$host"
     fi
     [[ $(power) == running ]] || die 'VM did not reach running state.'
+    check_running_firmware
     echo "VM running. Open the XO Lite console on $host_name:"
     echo "https://$addr/#/vm/$vm/console"
     if [[ $(xe vbd-param-get uuid="$dvd" param-name=empty) == true ]]; then
@@ -191,7 +258,11 @@ if [[ $mode == finish || $mode == resume ]]; then
         fi
         yes=no
         confirm "Only after copying and bootloader setup have finished. Halt $vm and eject its DVD?"
-        if [[ $(power) == running ]]; then xe vm-shutdown uuid="$vm" force=true; fi
+        if [[ -n $ovmf ]]; then verify_vm; fi
+        if [[ $(power) == running ]]; then
+            check_running_firmware
+            xe vm-shutdown uuid="$vm" force=true
+        fi
         [[ $(power) == halted ]] || die 'VM not halted.'
         if [[ $(xe vbd-param-get uuid="$dvd" param-name=empty) != true ]]; then
             xe vbd-eject uuid="$dvd"
@@ -223,9 +294,19 @@ if [[ $mode == launcher ]]; then
     echo "Launcher installed on $host_name. No additional VM has been opted in."
     exit 0
 fi
-for cmd in curl bunzip2 base64 sha256sum mountpoint; do
+commands=(curl sha256sum mountpoint)
+if [[ -z $ovmf ]]; then commands+=(bunzip2 base64); fi
+for cmd in "${commands[@]}"; do
     command -v "$cmd" >/dev/null || die "Missing $cmd"
 done
+if [[ -n $ovmf ]]; then
+    check_firmware
+    echo "Per-VM firmware: $firmware_dir/$ovmf   SHA-256: $ovmf_sha"
+    if [[ $ovmf != "$tested_ovmf" ]]; then
+        echo 'Warning: Custom firmware. Verify the SHA-256 independently before continuing.' >&2
+    fi
+    echo 'Verify this is a trusted, SATA-capable Xen OVMF build on every host that can start this VM.'
+fi
 py=$(command -v python3 || command -v python) || die 'Python 2.7 or 3 is required.'
 template=$(xe template-list name-label='Other install media' --minimal)
 uuid "$template" || die 'Expected one Other install media template.'
@@ -336,10 +417,17 @@ if [[ $mode == check ]]; then
     echo 'Check only. Write access, available space and actual boot are not tested.'
     exit 0
 fi
-confirm 'Create a new VM with two VDIs and install the launcher?'
+if [[ -n $ovmf ]]; then
+    confirm "Create a new VM with one VDI, firmware $ovmf and the AHCI launcher?"
+    check_firmware
+else
+    confirm 'Create a new VM with two VDIs and install the launcher?'
+fi
 tmp=$(mktemp -d)
-base64 -d "$root/efi/helper.img.bz2.b64" | bunzip2 > "$tmp/helper.img"
-echo "$helper_sha  $tmp/helper.img" | sha256sum -c -
+if [[ -z $ovmf ]]; then
+    base64 -d "$root/efi/helper.img.bz2.b64" | bunzip2 > "$tmp/helper.img"
+    echo "$helper_sha  $tmp/helper.img" | sha256sum -c -
+fi
 if [[ -z $iso_sr ]]; then
     mkdir -m 755 "$iso_dir"
     iso_sr=$(xe sr-create host-uuid="$host" type=iso content-type=iso name-label="Zealous ISO $host" \
@@ -362,9 +450,14 @@ prepare_dirs
 vm=$(xe vm-install template="$template" new-name-label="$name" sr-uuid="$disk_sr")
 uuid "$vm" || die 'VM creation returned an invalid UUID.'
 echo "Created VM $vm. Record this UUID. Partial builds are never auto-deleted."
+boot_layout='UEFI helper 0'
+if [[ -n $ovmf ]]; then
+    xe vm-param-set uuid="$vm" platform:ovmf-override="$ovmf"
+    boot_layout="firmware $ovmf, slot 0 unused"
+fi
 xe vm-param-set uuid="$vm" affinity="$host" HVM-boot-params:firmware=uefi HVM-boot-params:order=cd \
     platform:vga=std platform:videoram=16 platform:secureboot=false \
-    name-description="ZealOS lab. Start only on $host_name. Keep UEFI helper 0, system 1 and DVD 2."
+    name-description="ZealOS lab. Start only on $host_name. Keep $boot_layout, system 1 and DVD 2."
 xe vm-param-set uuid="$vm" platform:device-model=qemu-upstream-compat
 xe vm-memory-limits-set uuid="$vm" static-min=1GiB static-max=1GiB dynamic-min=1GiB dynamic-max=1GiB
 existing_vbds=$(xe vbd-list vm-uuid="$vm" --minimal)
@@ -376,17 +469,22 @@ attach() {
     uuid "$1" || die 'Invalid VDI UUID.'
     xe vbd-create vm-uuid="$vm" vdi-uuid="$1" device="$2" type="$3" mode="$4" bootable=true
 }
-helper=$(disk 'UEFI SATA helper' 8MiB)
-uuid "$helper" || die 'Helper VDI creation failed.'
-echo "Helper VDI $helper"
-xe vdi-import uuid="$helper" filename="$tmp/helper.img" format=raw
+helper_vbd=-
+if [[ -z $ovmf ]]; then
+    helper=$(disk 'UEFI SATA helper' 8MiB)
+    uuid "$helper" || die 'Helper VDI creation failed.'
+    echo "Helper VDI $helper"
+    xe vdi-import uuid="$helper" filename="$tmp/helper.img" format=raw
+    helper_vbd=$(attach "$helper" 0 Disk RO)
+    uuid "$helper_vbd" || die 'Helper attachment failure.'
+fi
 system=$(disk system "${disk_gib}GiB")
 echo "System VDI $system"
-helper_vbd=$(attach "$helper" 0 Disk RO)
 system_vbd=$(attach "$system" 1 Disk RW)
 dvd=$(attach "$cdid" 2 CD RO)
-uuid "$helper_vbd" && uuid "$system_vbd" && uuid "$dvd" || die 'Attachment failure.'
-echo "$host $helper_vbd $system_vbd $dvd" > "$state/$vm.devices"
+uuid "$system_vbd" && uuid "$dvd" || die 'Attachment failure.'
+# Preserve the four-field record for existing helper installations.
+echo "$host $helper_vbd $system_vbd $dvd${ovmf:+ $ovmf $ovmf_sha}" > "$state/$vm.devices"
 install -m 0644 /dev/null "$state/vms/$vm"
 echo "If disconnected after setup, reconnect to this host and run: bash $run_script --resume $vm"
 install_launcher

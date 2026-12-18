@@ -6,3 +6,5 @@ efi/prime.bin
 efi/prime.elf
 __pycache__/
 agent/dist/
+/zealous-xen-*/
+/.zealous-xen-*.*/
