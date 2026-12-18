@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create or verify the ZealOS 2.03.122 XCP-ng 8.3 appliance off-host.
+"""Create, verify or restore a ZealOS XCP-ng 8.3 appliance off-host.
 
 Use only an independently verified, clean, unbooted raw VDI. The metadata
 comes from a fixed profile. All bytes on the guest disk, including unused
@@ -13,6 +13,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import tarfile
 import tempfile
 import uuid
@@ -52,23 +53,25 @@ def encode(value):
     return el
 
 
-def record(kind, ref, **fields):
+def record(release, kind, ref, **fields):
     # These identity placeholders are generated independently of the source
     # host. Import with preserve=false to assign fresh identities.
-    seed = f'https://github.com/closure-labs/zealous#xva/{VERSION}/{kind}/{ref}'
+    seed = f'https://github.com/closure-labs/zealous#xva/{release}/{kind}/{ref}'
     snapshot = dict(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, seed)),
                     allowed_operations=[], current_operations={}, other_config={})
     snapshot.update(fields)
     return {'class': kind, 'id': ref, 'snapshot': snapshot}
 
 
-def metadata():
+def metadata(release=VERSION):
+    if not re.fullmatch(r'(?:0|[1-9][0-9]{0,3})\.[0-9]{2}\.(?:0|[1-9][0-9]{0,9})', release):
+        raise ValueError('expected a ZealOS version such as 2.03.122')
     version = dict(hostname='localhost', date='19700101T00:00:00Z',
                    product_version='8.3.0', product_brand='XCP-ng',
                    build_number='8.3.0', xapi_major='26', xapi_minor='1', export_vsn='2')
     vm = record(
-        'VM', VM, name_label='ZealOS Appliance',
-        name_description=f'ZealOS {VERSION}. Prepare the Zealous AHCI launcher and Xen firmware before starting.',
+        release, 'VM', VM, name_label='ZealOS Appliance',
+        name_description=f'ZealOS {release}. Prepare the Zealous AHCI launcher and Xen firmware before starting.',
         power_state='Halted', user_version='1', is_a_template=False, is_default_template=False,
         suspend_VDI=NULL, resident_on=NULL, scheduled_to_be_resident_on=NULL, affinity=NULL,
         memory_overhead='0', memory_target=str(GIB), memory_static_max=str(GIB),
@@ -101,12 +104,12 @@ def metadata():
                currently_attached=False, status_code='0', status_detail='',
                runtime_properties={}, qos_algorithm_type='', qos_algorithm_params={},
                qos_supported_algorithms=[], metrics=NULL)
-    system = record('VBD', SYSTEM, VDI=DISK, userdevice='1', mode='RW', type='Disk',
+    system = record(release, 'VBD', SYSTEM, VDI=DISK, userdevice='1', mode='RW', type='Disk',
                     empty=False, **vbd)
-    dvd = record('VBD', DVD, VDI=NULL, userdevice='2', mode='RO', type='CD',
+    dvd = record(release, 'VBD', DVD, VDI=NULL, userdevice='2', mode='RO', type='CD',
                  empty=True, **vbd)
     disk = record(
-        'VDI', DISK, name_label='ZealOS system', name_description='', SR=SR, VBDs=[SYSTEM],
+        release, 'VDI', DISK, name_label='ZealOS system', name_description='', SR=SR, VBDs=[SYSTEM],
         crash_dumps=[], virtual_size=str(2*GIB), physical_utilisation='0', type='user',
         sharable=False, read_only=False, storage_lock=False, location='', managed=True,
         missing=False, parent=NULL, xenstore_data={}, sm_config={}, is_a_snapshot=False,
@@ -115,7 +118,7 @@ def metadata():
         is_tools_iso=False, cbt_enabled=False)
     # Native full import maps this placeholder to the operator's selected SR.
     sr = record(
-        'SR', SR, name_label='Virtual disks', name_description='', VDIs=[DISK], PBDs=[],
+        release, 'SR', SR, name_label='Virtual disks', name_description='', VDIs=[DISK], PBDs=[],
         virtual_allocation='0', physical_utilisation='0', physical_size='0', type='ext',
         content_type='user', shared=False, tags=[], sm_config={}, blobs={},
         local_cache_enabled=False, introduced_by=NULL, clustered=False, is_tools_sr=False)
@@ -165,7 +168,7 @@ def read_xml(tar):
     return unpack_member(tar, first, first.size)
 
 
-def check_stream(path, xml, prefix):
+def check_stream(path, xml, prefix, restore=None):
     """Check identities, order, sizes and inline checksums. Reconstruct SHA-256."""
     disk = hashlib.sha256()
     pos = count = 0
@@ -183,12 +186,17 @@ def check_stream(path, xml, prefix):
             require(item is not None and item.name == entry.name + '.xxhash',
                     'missing XXH64 record')
             require(unpack_member(tar, item, 16) == checksum(data), 'invalid XXH64')
+            if restore is not None and data != ZERO:
+                restore.seek(num * CHUNK)
+                restore.write(data)
             for _ in range(pos, num):
                 disk.update(ZERO)
             disk.update(data)
             pos = num + 1
             count += 1
     require(pos == COUNT, 'missing final VDI chunk')
+    if restore is not None:
+        restore.truncate(SIZE)
     return disk.hexdigest(), count
 
 
@@ -226,15 +234,19 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--raw', type=Path, help='clean 2 GiB raw guest disk')
     source.add_argument('--verify', type=Path, help='check a built native XVA')
+    parser.add_argument('--version', default=VERSION, help=f'ZealOS version (default {VERSION})')
+    parser.add_argument('--restore-to', type=Path, help='new raw disk path, only with --verify')
     parser.add_argument('--disk-sha256', required=True, help='expected SHA-256 of the raw disk')
     parser.add_argument('--output', type=Path, help='new .xva path when packaging a raw disk')
     args = parser.parse_args()
     if bool(args.raw) != bool(args.output):
         parser.error('--raw and --output must be used together')
+    if args.restore_to and not args.verify:
+        parser.error('--restore-to requires --verify')
     expected = args.disk_sha256.lower()
     if len(expected) != 64 or set(expected) - set('0123456789abcdef'):
         parser.error('expected exactly 64 SHA-256 hex digits')
-    xml = metadata()
+    xml = metadata(args.version)
     if args.raw:
         require(args.raw.is_file() and args.raw.stat().st_size == SIZE,
                 'expected a regular raw 2 GiB VDI')
@@ -245,6 +257,16 @@ def main():
             sha, count = build(temporary, xml, DISK, args.raw)
             require(sha == expected, 'source disk changed during packaging')
             os.link(temporary, path)
+    elif args.restore_to:
+        path = args.verify
+        # Only publish the new file after verifying the sparse reconstruction.
+        with tempfile.TemporaryDirectory(dir=args.restore_to.parent) as td:
+            temporary = Path(td) / 'disk.img'
+            with temporary.open('xb') as target:
+                os.fchmod(target.fileno(), 0o600)
+                sha, count = check_stream(path, xml, DISK, target)
+            require(sha == expected and digest(temporary) == expected, 'disk SHA-256 mismatch')
+            os.link(temporary, args.restore_to)
     else:
         path = args.verify
         sha, count = check_stream(path, xml, DISK)

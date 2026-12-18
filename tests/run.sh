@@ -10,3 +10,6 @@ bash tests/firmware.sh
 bash tests/setup.sh setup.sh
 bash tests/setup.sh zealous.sh
 bash tests/quickstart.sh
+python3 tests/xva.py
+python3 tests/appliance.py
+python3 tests/publication.py

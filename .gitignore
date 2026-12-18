@@ -9,3 +9,11 @@ agent/dist/
 /zealous-xen-*/
 /.zealous-xen-*.*/
 /zealous-xen-*.tar.gz
+
+# Packer appliance build and development artifacts
+/zealous-build/
+/packer_cache/
+*.xva
+*.iso
+*.img
+*.qcow2

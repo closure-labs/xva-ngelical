@@ -17,9 +17,35 @@ script = Path(__file__).resolve().parents[1] / 'tools' / 'build-xva.py'
 spec = importlib.util.spec_from_file_location('builder', script)
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
+audit_spec = importlib.util.spec_from_file_location('audit', script.with_name('audit-disk.py'))
+audit = importlib.util.module_from_spec(audit_spec)
+audit_spec.loader.exec_module(audit)
 
 
 class ApplianceTests(unittest.TestCase):
+    def test_versions(self):
+        self.assertEqual(hashlib.sha256(builder.metadata()).hexdigest(),
+                         '2eda3136d84a8123f6a8404de203f51d43b972f5cdfb522e26fb4339d361ffaa')
+        self.assertEqual(builder.metadata(), builder.metadata('2.03.122'))
+        self.assertIn(b'ZealOS 2.04.1.', builder.metadata('2.04.1'))
+        for value in ('2.03', 'x', '1.2.3', '2.03.122/', '2.03.122\n'):
+            with self.subTest(version=value), self.assertRaises(ValueError):
+                builder.metadata(value)
+
+    def test_disk_versions(self):
+        files = {
+            'Kernel/KGlobals.ZC': b'sys_os_version = 2.03;\nU64 sys_os_version_sub = 122;',
+            'EFI/BOOT/BOOTX64.EFI': b'MZ Limine 12.11.3\0',
+            'EFI/BOOT/BOOTIA32.EFI': b'MZ Limine 12.11.3 (ia-32, UEFI)',
+            'Boot/Limine-BIOS.SYS': b'Limine 12.11.3\0',
+        }
+        self.assertEqual(audit.versions(files.__getitem__), ('2.03.122', '12.11.3'))
+        for name, value in (('Kernel/KGlobals.ZC', b''),
+                            ('Boot/Limine-BIOS.SYS', b'Limine 12.11.4\0'),
+                            ('EFI/BOOT/BOOTX64.EFI', b'MZ Limine 12.11.3-dev\0')):
+            with self.subTest(path=name), self.assertRaises(ValueError):
+                audit.versions((files | {name: value}).__getitem__)
+
     def test_profile(self):
         xml = builder.metadata()
         model = xmlrpc.client.loads(b'<params><param>' + xml + b'</param></params>')[0][0]
@@ -65,8 +91,21 @@ class ApplianceTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 self.invoke(sha, *args)
             self.invoke(sha, '--verify', xva)
+            restored = Path(td) / 'restored.img'
+            restore = ('--verify', xva, '--restore-to', restored)
             with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
-                self.invoke('0' * 64, '--verify', xva)
+                self.invoke('0' * 64, *restore)
+            self.assertFalse(restored.exists())
+            self.invoke(sha, *restore)
+            self.assertEqual(restored.read_bytes(), data)
+            self.assertEqual(restored.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError):
+                self.invoke(sha, '--verify', xva, '--restore-to', xva)
+            updated = Path(td) / 'next.xva'
+            self.invoke(sha, '--raw', raw, '--output', updated, '--version', '2.04.1')
+            self.invoke(sha, '--verify', updated, '--version', '2.04.1')
+            with self.assertRaisesRegex(ValueError, 'unexpected XVA metadata'):
+                self.invoke(sha, '--verify', updated)
             with tarfile.open(xva) as tar:
                 blocks = [f'{builder.DISK}/{i:08d}' for i in (0, 2, 4)]
                 pairs = [name for b in blocks for name in (b, b + '.xxhash')]
@@ -82,7 +121,8 @@ class ApplianceTests(unittest.TestCase):
             ):
                 with self.subTest(error=msg), self.assertRaisesRegex(ValueError, msg):
                     bad.write_bytes(gzip.compress(altered))
-                    self.invoke(sha, '--verify', bad)
+                    self.invoke(sha, '--verify', bad, '--restore-to', Path(td) / 'failed.img')
+                self.assertFalse((Path(td) / 'failed.img').exists())
 
 
 if __name__ == '__main__':
