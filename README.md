@@ -20,11 +20,11 @@ bash zealous.sh --list-srs
 
 ## 2. Pick storage and start setup
 
-Use the **exact SR names** from the listing, with quotes around spaces. The example names below are placeholders. UUIDs also work. Run the check first, review the host, both SRs and the download URL, then run the same command without `--check`.
+Use the **exact SR names** from the listing, with quotes around spaces. Replace the angle-bracketed placeholders with your own labels. UUIDs also work. Run the check first, review the host, both SRs and the download URL, then run the same command without `--check`.
 
 ```bash
-bash zealous.sh --check --iso-sr "Shared ISOs" --disk-sr "Lab Storage"
-bash zealous.sh --iso-sr "Shared ISOs" --disk-sr "Lab Storage"
+bash zealous.sh --check --iso-sr "<ISO SR label>" --disk-sr "<disk SR label>"
+bash zealous.sh --iso-sr "<ISO SR label>" --disk-sr "<disk SR label>"
 ```
 
 Alternatively run `bash zealous.sh` for automatic selection. Type **YES** when asked. Keep the VM UUID and console URL it prints.
@@ -39,7 +39,7 @@ Alternatively run `bash zealous.sh` for automatic selection. Type **YES** when a
 The check does not write to an SR or reserve space. Actual setup stages a hidden file and verifies its size and GitHub digest before publishing and rescanning. A conflicting file is left untouched. For a host-local library and a custom VM name, use the following command instead of the shared-library example.
 
 ```bash
-bash zealous.sh --local-iso --disk-sr "Lab Storage" --name "ZealOS lab"
+bash zealous.sh --local-iso --disk-sr "<disk SR label>" --name "<new VM name>"
 ```
 
 This creates or reuses a local ISO SR at `/var/opt/zealous-iso`, consuming dom0 disk space. Keep the ISO until installation finishes. The optional `--yes` bypasses the setup confirmation, including the toolstack restart. It never answers guest prompts or approves a forced shutdown.

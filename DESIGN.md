@@ -2,7 +2,7 @@
 
 ## What changed
 
-The stock XCP-ng 8.3 VM loaded the hybrid ISO but ZealOS stopped at **No AHCI controller found**. In the lab, the default UEFI device model used an NVMe disk and IDE optical drive. The [XAPI compatibility model](https://github.com/xapi-project/xen-api/blob/v26.1.23/ocaml/xenopsd/xc/device.ml) provides predictable IDE arguments. The launcher substitutes an ICH9 AHCI controller at PCI 00:0b.0. An automatically assigned address conflicted with VGA at slot 2.
+The stock XCP-ng 8.3 VM loaded the hybrid ISO but ZealOS stopped at **No AHCI controller found**. The default UEFI device model can expose an NVMe disk and IDE optical drive. The [XAPI compatibility model](https://github.com/xapi-project/xen-api/blob/v26.1.23/ocaml/xenopsd/xc/device.ml) provides predictable IDE arguments. The launcher substitutes an ICH9 AHCI controller at PCI 00:0b.0. An automatically assigned address conflicted with VGA at slot 2.
 
 Adding AHCI alone produced **Could not find ATAPI boot drive**. The controller was visible, but the port signatures were all 0xffffffff. XCP-ng's [OVMF build](https://github.com/xcp-ng-rpms/edk2/blob/8.3/SOURCES/disable-modules.patch) uses Xen paravirtual storage. [QEMU's AHCI implementation](https://github.com/qemu/qemu/blob/v4.2.1/hw/ide/ahci.c) updates the signature when the first device-to-host frame arrives. [ZealOS](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Kernel/BlkDev/DiskAHCI.ZC) checks this signature before it enables reception.
 
@@ -21,7 +21,7 @@ Use Other install media, HVM, UEFI with Secure Boot off, disk before DVD (`cd`),
 - `/usr/local/sbin/zealous-qemu-wrapper` runs before the vendor wrapper. The original `/usr/lib64/xen/bin/qemu-wrapper` remains intact.
 - `/etc/xenopsd.conf.d/90-zealous.conf` selects this wrapper on the local host. Setup refuses an existing different wrapper. Do not stack drop-ins.
 - `/etc/zealous/vms/VM_UUID` is an empty marker. The wrapper reads the runtime domain's VM UUID from XenStore, checks the marker and passes all unselected domains through to the stock launcher. The selected VM requires the expected compatibility-profile device names.
-- `/etc/zealous/VM_UUID.devices` records the host and three VBD UUIDs. Resume and finish verify the attachment identities. The original manually built prototype has no such record. These commands manage only guests created by this script.
+- `/etc/zealous/VM_UUID.devices` records the host and three VBD UUIDs. Resume and finish verify the attachment identities. These commands manage only guests created by this script.
 
 ## Failure and recovery
 
@@ -65,9 +65,9 @@ When deliberately replacing the tested image, review the build, regenerate the b
 
 | Test | Result |
 | --- | --- |
-| Live XCP-ng 8.3 lab with the bundled EFI helper and the original single-UUID launcher | ZealOS 2.03.122 installed to C and D from the hybrid ISO. At Reboot Now the VM was powered off and the ISO ejected. With the tray verified empty, a cold start reached the graphical desktop and the C:/Home shell. |
+| XCP-ng 8.3 with the bundled EFI helper and a manually configured per-VM launcher | ZealOS 2.03.122 installed to C and D from the hybrid ISO. At Reboot Now the VM was powered off and the ISO ejected. With the tray verified empty, a cold start reached the graphical desktop and the C:/Home shell. |
 | Installed guest | `DriveRep;` showed both FAT32 partitions. `SATARep;` showed a QEMU hard disk on port 0 and an empty DVD on port 1. `2+2;` returned 4. The empty DVD can cause a transient ATAPI capacity warning or a delay during probing. |
-| Published standalone script on the same pool | Check mode selected both automatic and named SRs, identified a read-only share, verified the previously downloaded local ISO, and refused to replace the existing prototype launcher. |
-| Generalized launcher and complete provisioning flow | Tested offline with simulated Xen, SRs, downloads, restart and power transitions. The live lab was provisioned step by step. The generalized script has not yet provisioned a second live pool end to end. |
+| Standalone preflight on XCP-ng 8.3 | Verified automatic and named SR selection, read-only share detection, reuse of an ISO with a matching digest, and conflict detection for custom launchers. |
+| Generalized launcher and complete provisioning flow | Tested offline with simulated Xen, SRs, downloads, restart and power transitions. The live installation used manual provisioning. The generalized script has not been tested end to end on a live pool. |
 
 Future upstream builds or host updates can change the results. See the [upstream installer](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Misc/OSInstall.ZC) for the two-pass installation workflow.
