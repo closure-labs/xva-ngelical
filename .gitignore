@@ -8,3 +8,4 @@ __pycache__/
 agent/dist/
 /zealous-xen-*/
 /.zealous-xen-*.*/
+/zealous-xen-*.tar.gz

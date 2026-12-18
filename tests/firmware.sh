@@ -70,4 +70,22 @@ for mode in unavailable corrupt; do
     check_output
     mv "$out" "$mode"
 done
-echo 'Firmware download tests passed'
+# Exercise the same packaging script used for the release, with fixture pins.
+mkdir tools unpacked
+cp "$root/tools/"{package-xen-ovmf.sh,OVMF-NOTICE.txt} tools/
+cp fetch tools/fetch-xen-ovmf.sh
+package() { bash tools/package-xen-ovmf.sh "$1" >log 2>&1; }
+if package bad.rpm; then fail 'packaged unverified RPM'; fi
+[[ ! -e $out.tar.gz ]] || fail 'left a failed archive'
+package good.rpm || fail 'could not create archive'
+tar -xzf "$out.tar.gz" -C unpacked
+(cd unpacked && sha256sum -c SHA256SUMS >/dev/null) || fail 'bad archive manifest'
+cmp tools/OVMF-NOTICE.txt unpacked/NOTICE.txt
+cmp "corrupt/$out.fd" "unpacked/$out.fd"
+diff -r corrupt/licenses unpacked/licenses
+cp "$out.tar.gz" first
+if package good.rpm; then fail 'overwrote existing archive'; fi
+cmp first "$out.tar.gz"
+rm "$out.tar.gz"
+package good.rpm && cmp first "$out.tar.gz" || fail 'non-reproducible archive'
+echo 'Firmware download and packaging tests passed'

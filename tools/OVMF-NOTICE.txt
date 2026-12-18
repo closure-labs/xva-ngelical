@@ -1,0 +1,115 @@
+Zealous Xen firmware distribution
+==================================
+
+This product includes software developed by Intel Corporation and its contributors.
+
+zealous-xen-20261117-3.fc45.fd is an unchanged copy of usr/share/edk2/xen/OVMF.fd
+from the Fedora 45 package edk2-ovmf-xen-20261117-3.fc45.noarch.rpm.
+Only the distribution filename has changed. Zealous assembled this archive.
+
+SHA-256 of the signed RPM
+cfcbd0dd7f2a924322b6950a7c4f182f6de655ab91febf791236b373f0c87e53
+
+SHA-256 of the firmware
+2ad8e592474423bc13054d4204827e7167a7af05a8492f06062b340a99e4b8da
+
+Fedora source package
+https://kojipkgs.fedoraproject.org/packages/edk2/20261117/3.fc45/src/edk2-20261117-3.fc45.src.rpm
+
+Upstream EDK II
+https://github.com/tianocore/edk2/tree/556dcfb466e9f05affeaff881d738807f8156d3c
+
+The licenses directory preserves all four license files provided by Fedora.
+License.txt and License-History.txt cover TianoCore EDK II. License.OvmfPkg.txt
+contains the OVMF terms and the MIT license for parts of the Xen support.
+LICENSE.openssl covers OpenSSL, provided under the Apache License 2.0.
+https://github.com/openssl/openssl/tree/openssl-3.5.9
+
+Retain the applicable notices and licenses with any redistribution.
+
+Xen support
+-----------
+
+Additional copyright notices for the MIT-licensed files in
+OvmfPkg/Include/IndustryStandard/Xen and OvmfPkg/XenBusDxe follow.
+See licenses/License.OvmfPkg.txt for the permission notice and disclaimer.
+
+Copyright (C) 2005 Mike Wray, Hewlett-Packard
+Copyright (C) 2005 Rusty Russell IBM Corporation
+Copyright (C) 2005 Rusty Russell, IBM Corporation
+Copyright (C) 2005 XenSource Ltd
+Copyright (C) 2005 XenSource Ltd.
+Copyright (C) 2008 Doug Rabson
+Copyright (C) 2009,2010 Spectra Logic Corporation
+Copyright (C) 2010 Spectra Logic Corporation
+Copyright (C) 2014, Citrix Ltd.
+Copyright (c) 2003-2004, K A Fraser.
+Copyright (c) 2003-2004, Keir Fraser
+Copyright (c) 2004, K A Fraser
+Copyright (c) 2004-2006, K A Fraser
+Copyright (c) 2004-2007, K A Fraser
+Copyright (c) 2005, Keir Fraser
+Copyright (c) 2005, Keir Fraser <keir@xensource.com>
+Copyright (c) 2006, Christian Limpach
+Copyright (c) 2012, Spectra Logic Corporation
+Copyright (c) 2016, Citrix Systems, Inc.
+Copyright 2011 (C) Citrix Systems
+
+CryptoPkg/Library/TlsLib/SysCall/inet_pton.c
+-------------------------------------------
+
+/* Copyright (c) 1996 by Internet Software Consortium.
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND INTERNET SOFTWARE CONSORTIUM DISCLAIMS
+ * ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL INTERNET SOFTWARE
+ * CONSORTIUM BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
+ * DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
+ * PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS
+ * ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+ * SOFTWARE.
+ */
+
+/*
+ * Portions copyright (c) 1999, 2000
+ * Intel Corporation.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ *
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *
+ *    This product includes software developed by Intel Corporation and
+ *    its contributors.
+ *
+ * 4. Neither the name of Intel Corporation or its contributors may be
+ *    used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY INTEL CORPORATION AND CONTRIBUTORS ``AS IS''
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL INTEL CORPORATION OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ * THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ */
