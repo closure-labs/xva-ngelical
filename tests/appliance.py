@@ -16,6 +16,9 @@ script = Path(__file__).resolve().parents[1] / 'tools' / 'appliance.py'
 spec = importlib.util.spec_from_file_location('build', script)
 build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
+driver = importlib.util.spec_from_file_location('guest', script.with_name('zealos-vm.py'))
+guest = importlib.util.module_from_spec(driver)
+driver.loader.exec_module(guest)
 
 COMMIT = 'a' * 40
 ISO = b'fixture ISO'
@@ -27,6 +30,34 @@ RELEASE = dict(name=f'Pre-Built ISOs [{COMMIT}]', draft=False, prerelease=False,
 
 
 class BuildTests(unittest.TestCase):
+    def test_lost_keys(self):
+        vm = guest.Console(None, None, None, 'install', '2.03.122')
+        command = 'winmgr.ideal_refresh_tS=tS+15;'
+        truncated = 'winmgal_refresh_tS=tS+15;'
+        sent = []
+        vm.key = lambda *codes: sent.append(codes)
+        vm.screen = lambda: '?T:/Home>' + truncated + '       ?'
+        calls = []
+
+        def wait(name, matches, timeout):
+            calls.append(name)
+            self.assertFalse(matches(vm.screen()))
+            self.assertFalse(matches('?T:/Home>' + command + 'a      ?'))
+            if len(calls) == 1:
+                raise TimeoutError()
+            self.assertTrue(matches('?T:/Home>' + command + '       ?'))
+
+        vm.wait = wait
+        vm.type_line(command)
+        self.assertEqual(sent.count(('backspace',)), len(truncated) - 5)
+        self.assertEqual(sent.count(('ret',)), 1)
+        self.assertEqual(sent[-1], ('ret',))
+        self.assertEqual(sent[len(command) + len(truncated) - 5:], sent[5:len(command)] + [('ret',)])
+        sent.clear()
+        with patch.object(vm, 'wait', side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            vm.type_line(command)
+        self.assertNotIn(('ret',), sent)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

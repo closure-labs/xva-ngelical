@@ -169,10 +169,31 @@ class Console:
     def type_line(self, line):
         keys = {'.': ['dot'], '_': ['shift', 'minus'], '=': ['equal'],
                 '+': ['shift', 'equal'], ';': ['semicolon']}
-        for c in line:
-            self.key(*keys.get(c, ['shift', c.lower()] if c.isupper() else [c]))
-        self.wait('exact terminal input', lambda s: '>' + line in s, 12)
-        self.key('ret')
+        # A busy live CD can drop consecutive key events while it indexes
+        # files. Only submit a complete, echoed command at a shell prompt.
+        # The installed desktop has two prompts and a previous Cd; command.
+        prompt = 'T:/Home>' if self.mode == 'install' else 'C:/Home>'
+        pattern = re.compile(re.escape(prompt) + r'([a-zA-Z0-9_.+=;:\-]{0,48})(?=  )')
+        pending = line
+        for attempt in range(4):
+            for c in pending:
+                self.key(*keys.get(c, ['shift', c.lower()] if c.isupper() else [c]))
+            try:
+                self.wait('exact terminal input', lambda s: line in pattern.findall(s), 5)
+            except TimeoutError:
+                echoes = pattern.findall(self.screen())
+                typed = [s for s in echoes if s]
+                if attempt == 3 or not echoes or len(typed) > 1:
+                    raise
+                actual = typed[0] if typed else ''
+                start = len(os.path.commonprefix((actual, line)))
+                print(f'Retrying terminal input from character {start + 1}', flush=True)
+                for _ in actual[start:]:
+                    self.key('backspace')
+                pending = line[start:]
+                continue
+            self.key('ret')
+            return
 
 
 def defer_redraw(vm, seconds):
