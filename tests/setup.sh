@@ -183,6 +183,25 @@ sed -e "s|/etc/|$LAB/etc/|g" -e "s|/usr/local/|$LAB/usr/local/|g" \
     -e "s|/var/opt/|$LAB/var/opt/|g" \
     -e 's/\$EUID/0/g' "$root/${1:-setup.sh}" > project/setup.sh
 
+# Validate size input before any storage changes, including malicious arithmetic.
+for bad in 0 -2 2041 1000000000000000000 2.5 02 4GiB '1+1' '1;exit'; do
+    if simulate --yes --disk-gib "$bad"; then fail "invalid size accepted: $bad"; fi
+    no_changes
+done
+if simulate --disk-gib 3 --finish "$VM_ID"; then fail 'size on finish'; fi
+if simulate --check --launcher-only; then fail 'conflicting modes'; fi
+no_changes
+simulate --check --disk-gib 2040 || fail 'VHD upper bound'
+grep -Fq 'System VDI: 2040 GiB' output || fail 'wrong preflight size'
+no_changes
+if ANSWER=$'\nNO' simulate; then fail 'cancel after default'; fi
+grep -Fq 'System VDI: 2 GiB' output || fail 'empty input did not accept default'
+no_changes
+if ANSWER=$'0\nabc\n1\nNO' simulate; then fail 'cancel after retry'; fi
+grep -Fq 'System VDI: 1 GiB' output || fail 'size retry'
+no_changes
+if ANSWER=NO simulate --launcher-only; then fail 'unconfirmed launcher'; fi
+no_changes
 simulate --list-srs || fail 'listing SRs'
 grep -Fq 'Lab disks' output && grep -Fq 'Training ISOs' output || fail 'missing SR choices'
 no_changes
@@ -223,6 +242,8 @@ if simulate --yes; then fail 'accepted existing ISO with a different checksum'; 
 rm "$MOUNT/$ISO"
 no_changes
 ALSO=",$EXTRA_SR" simulate --yes --iso-sr "$ISO_SR" --disk-sr "$DISK_SR" || fail 'explicit selection'
+grep -Eq 'xe vdi-create .*system .*virtual-size=2GiB$' log || fail 'noninteractive default'
+grep -Eq 'xe vdi-create .*helper .*virtual-size=8MiB$' log || fail 'fixed helper size'
 cmp asset "$MOUNT/$ISO" || fail 'ISO publication'
 [[ -f etc/zealous/vms/$VM_ID && ! -s etc/zealous/vms/$VM_ID ]] || fail 'missing opt-in marker'
 grep -Fq "xe sr-scan uuid=$ISO_SR" log || fail 'ISO SR refresh'
@@ -253,9 +274,31 @@ if grep -q 'vm-shutdown' log; then fail 'stopped an already installed VM'; fi
 
 # A new local ISO choice must never move the existing shared image.
 rm slot0 slot1 slot2 empty
-MOUNT_OPTS=ro simulate --local-iso --yes --name 'Another guest' || fail 'local ISO creation'
+ANSWER=$'invalid\n8\nYES' MOUNT_OPTS=ro simulate --local-iso --name 'Another guest' || fail 'local ISO creation'
 cmp asset var/opt/zealous-iso/"$ISO" || fail 'missing local ISO'
 cmp asset "$MOUNT/$ISO" || fail 'shared ISO changed'
 grep -Fq "xe sr-scan uuid=$EXTRA_SR" log || fail 'local ISO rescan'
 if grep -q '^xe-toolstack-restart' log; then fail 'restarted for identical installed launcher'; fi
+grep -Eq 'xe vdi-create .*system .*virtual-size=8GiB$' log || fail 'interactive size override'
+grep -Eq 'xe vdi-create .*helper .*virtual-size=8MiB$' log || fail 'helper resized'
+rm slot0 slot1 slot2
+ANSWER=YES simulate --disk-gib 12 || fail 'CLI size override'
+grep -Eq 'xe vdi-create .*system .*virtual-size=12GiB$' log || fail 'wrong CLI size'
+grep -Fq "bash $LAB/project/setup.sh --finish $VM_ID" output || fail 'finish missing full path'
+
+# Keep launcher-only installation isolated from guest provisioning.
+mv etc/zealous saved-state
+mv etc/xenopsd.conf.d/90-zealous.conf saved-conf
+mv usr/local/sbin/zealous-qemu-wrapper saved-wrapper
+echo 'upstream-compat-qemu-dm-wrapper=/custom' > etc/xenopsd.conf.d/existing.conf
+if simulate --launcher-only --yes; then fail 'overrode a custom launcher'; fi
+rm etc/xenopsd.conf.d/existing.conf
+ANSWER=YES simulate --launcher-only || fail 'launcher-only confirmation'
+grep -Fq 'xe-toolstack-restart' log || fail 'missing toolstack restart'
+cmp saved-wrapper usr/local/sbin/zealous-qemu-wrapper || fail 'launcher mismatch'
+cmp saved-conf etc/xenopsd.conf.d/90-zealous.conf || fail 'drop-in mismatch'
+[[ -z $(ls -A etc/zealous/vms) ]] || fail 'unexpected marker'
+if grep -Eq '^curl|^xe (sr-|vm-|vdi-|vbd-)' log; then fail 'launcher-only touched storage or VM'; fi
+simulate --launcher-only --yes || fail 'repeated launcher installation'
+if grep -Fq 'xe-toolstack-restart' log; then fail 'unnecessary restart'; fi
 echo 'Setup tests passed'

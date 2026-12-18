@@ -117,11 +117,36 @@ api=https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest
 helper_sha=d02de4183779c5d8d27e703f569ec43e34361a3c82dcfa7b796a3bffe7868ef3
 iso_sr= disk_sr= name=ZealOS mode=setup vm= tmp= partial= yes=no local_iso=no
 script=$(basename "$0")
+printf -v run_script '%q' "$(readlink -f "$0")"
+default_gib=2
+max_gib=2040
+disk_gib=
+valid_size() {
+    [[ $1 =~ ^[1-9][0-9]{0,3}$ ]] && (( $1 <= max_gib ))
+}
+choose_size() {
+    local reply
+    if [[ -z $disk_gib && $mode == setup && $yes == no ]]; then
+        echo "ZealOS splits the system VDI roughly equally between C and D."
+        while :; do
+            read -r -p "System VDI size in GiB (1-$max_gib) [$default_gib]: " reply ||
+                die 'Size prompt cancelled. No storage changes made.'
+            disk_gib=${reply:-$default_gib}
+            if valid_size "$disk_gib"; then break; fi
+            echo "Enter a whole number from 1 to $max_gib, or press Enter for $default_gib." >&2
+        done
+    fi
+    disk_gib=${disk_gib:-$default_gib}
+    echo "System VDI: $disk_gib GiB. Read-only UEFI helper: 8 MiB."
+}
 usage() {
     cat <<HELP
-bash $script [--check] [--name NAME] [--iso-sr LABEL_OR_UUID | --local-iso] [--disk-sr LABEL_OR_UUID] [--yes]
+bash $script [--check] [--name NAME] [--disk-gib N] [--iso-sr LABEL_OR_UUID | --local-iso] [--disk-sr LABEL_OR_UUID] [--yes]
+bash $script --launcher-only [--yes]
 bash $script --resume VM_UUID
 bash $script --finish VM_UUID
+--disk-gib N     System disk in whole GiB, 1-$max_gib. Default $default_gib. Skips size prompt.
+--launcher-only  Prepare only this host. No VM, SR, or UUID marker is created.
 --list-srs   Show pool ISO libraries and disk SRs by name and UUID.
 --check      Inspect storage, release and host without provisioning.
 --local-iso  Explicitly use/create /var/opt/zealous-iso on this host.
@@ -142,21 +167,32 @@ cleanup() {
     if [[ -n $tmp ]]; then rm -rf -- "$tmp"; fi
 }
 trap 'cleanup; rm -rf -- "$root"' EXIT
+set_mode() {
+    [[ $mode == setup ]] || die 'Choose just one operation. See --help.'
+    mode=$1
+}
 while (( $# )); do
     case $1 in
         -h|--help) usage; exit 0 ;;
+        --disk-gib) disk_gib=${2:?missing size in GiB}
+            valid_size "$disk_gib" || die "Use a whole number from 1 to $max_gib for --disk-gib."
+            shift ;;
+        --launcher-only) set_mode launcher ;;
         --name) name=${2:?missing name}; shift ;;
         --iso-sr) iso_sr=${2:?missing ISO SR}; shift ;;
         --disk-sr) disk_sr=${2:?missing disk SR}; shift ;;
         --local-iso) local_iso=yes ;;
         --yes) yes=yes ;;
-        --check) mode=check ;;
-        --list-srs) mode=list ;;
-        --resume|--finish) mode=${1#--}; vm=${2:?missing VM UUID}; shift ;;
+        --check) set_mode check ;;
+        --list-srs) set_mode list ;;
+        --resume|--finish) set_mode "${1#--}"; vm=${2:?missing VM UUID}; shift ;;
         *) die "Unknown option $1. See --help." ;;
     esac
     shift
 done
+if [[ $mode != setup && $mode != check && -n $disk_gib ]]; then
+    die '--disk-gib applies only to a new VM or its preflight. Existing disks are never resized.'
+fi
 [[ $EUID == 0 ]] || die 'Run on the chosen XCP-ng host as root.'
 [[ -r $inventory ]] || die 'Cannot locate XCP-ng inventory.'
 # shellcheck disable=SC1090
@@ -185,9 +221,43 @@ if [[ $mode == list ]]; then
     exit 0
 fi
 check_launcher() {
-    [[ -x $launcher && -f $conf ]] &&
+    [[ ! -L $launcher && ! -L $conf && -x $launcher && -f $conf ]] &&
         cmp -s "$root/host/zealos-qemu-wrapper" "$launcher" &&
         [[ $(cat "$conf") == "upstream-compat-qemu-dm-wrapper=$launcher" ]]
+}
+check_conflicts() {
+    if [[ -e $launcher || -e $conf ]]; then
+        check_launcher || die 'Existing launcher or configuration differs. No files replaced.'
+    fi
+    for f in /etc/xenopsd.conf /etc/xenopsd.conf.d/*; do
+        [[ -f $f && $f != "$conf" ]] || continue
+        if grep -Eq '^[[:space:]]*upstream-compat-qemu-dm-wrapper[[:space:]]*=' "$f"; then
+            die "Existing custom launcher in $f. Do not stack launchers."
+        fi
+    done
+}
+prepare_dirs() {
+    for path in "$state" "$state/vms" "$launcher" "$conf"; do
+        [[ ! -L $path ]] || die "Unexpected symlink at $path"
+    done
+    install -d -m 0755 "$state" "$state/vms"
+}
+install_launcher() {
+    if ! check_launcher; then
+        install -m 0755 "$root/host/zealos-qemu-wrapper" "$launcher"
+        printf 'upstream-compat-qemu-dm-wrapper=%s\n' "$launcher" > "$tmp/90-zealous.conf"
+        install -m 0644 "$tmp/90-zealous.conf" "$conf"
+        echo 'Restarting the management toolstack. Wait for this host to report live and enabled.'
+        xe-toolstack-restart
+        if command -v xapi-wait-init-complete >/dev/null; then
+            xapi-wait-init-complete 30 || echo 'Still waiting for XAPI readiness.'
+        fi
+        for ((i=0; i<90; i++)); do
+            if live 2>/dev/null; then break; fi
+            sleep 3
+        done
+        live || die 'Toolstack restarted but host is not ready. Check XAPI before continuing.'
+    fi
 }
 power() { xe vm-param-get uuid="$vm" param-name=power-state; }
 verify_vm() {
@@ -216,7 +286,7 @@ start() {
     else
         echo 'Wait for Install onto hard drive. Press Y, Y for VM, then I for new install.'
         echo 'This repartitions the system disk. Wait through both C and D.'
-        echo "At Reboot Now leave it waiting, then run: bash $script --finish $vm"
+        echo "At Reboot Now leave it waiting, then run: bash $run_script --finish $vm"
     fi
 }
 if [[ $mode == finish || $mode == resume ]]; then
@@ -238,15 +308,31 @@ if [[ $mode == finish || $mode == resume ]]; then
     exit 0
 fi
 [[ $local_iso == no || -z $iso_sr ]] || die 'Choose --local-iso or --iso-sr.'
-for cmd in curl bunzip2 base64 sha256sum mountpoint xe-toolstack-restart; do
-    command -v "$cmd" >/dev/null || die "Missing $cmd"
-done
-py=$(command -v python3 || command -v python) || die 'Python 2.7 or 3 is required.'
+command -v xe-toolstack-restart >/dev/null || die 'Missing xe-toolstack-restart'
 live || die 'Host must be enabled and live.'
 [[ -x /usr/lib64/xen/bin/qemu-wrapper && -x /usr/bin/xenstore-read ]] || die 'Missing Xen tools.'
 /usr/lib64/xen/bin/qemu-system-i386 -device ich9-ahci,help >/dev/null 2>&1 ||
     die 'QEMU does not expose the expected ICH9 AHCI controller.'
 bash -n "$root/host/zealos-qemu-wrapper"
+if [[ $mode == launcher ]]; then
+    check_conflicts
+    if check_launcher; then
+        echo "Matching launcher already installed on $host_name. No restart requested."
+        exit 0
+    fi
+    echo "Host: $host_name ($host). No VM will be created or selected."
+    echo 'This changes the host QEMU launch path and restarts the toolstack. Finish backups and exports first.'
+    confirm 'Install the Zealous launcher on this host and run xe-toolstack-restart?'
+    tmp=$(mktemp -d)
+    prepare_dirs
+    install_launcher
+    echo "Launcher installed on $host_name. No additional VM has been opted in."
+    exit 0
+fi
+for cmd in curl bunzip2 base64 sha256sum mountpoint; do
+    command -v "$cmd" >/dev/null || die "Missing $cmd"
+done
+py=$(command -v python3 || command -v python) || die 'Python 2.7 or 3 is required.'
 template=$(xe template-list name-label='Other install media' --minimal)
 uuid "$template" || die 'Expected one Other install media template.'
 select_sr() {
@@ -345,19 +431,13 @@ if [[ -e $target || -L $target ]]; then
     verify "$target" || die 'Existing ISO differs from GitHub digest. No overwrite attempted.'
     echo 'Verified existing ISO.'
 fi
+echo "Keep the script for the finish step: $run_script"
 echo 'Installs a host launcher and restarts the management toolstack on first setup.'
 echo 'Use a maintenance window. Existing backups or other management tasks may be interrupted.'
-if [[ -e $launcher || -e $conf ]]; then
-    check_launcher || die 'Existing launcher or configuration differs. No files replaced.'
-fi
-for f in /etc/xenopsd.conf /etc/xenopsd.conf.d/*; do
-    [[ -f $f && $f != "$conf" ]] || continue
-    if grep -Eq '^[[:space:]]*upstream-compat-qemu-dm-wrapper[[:space:]]*=' "$f"; then
-        die "Existing custom launcher in $f. Do not stack launchers."
-    fi
-done
+check_conflicts
 exists=$(xe vm-list name-label="$name" --minimal)
 [[ -z $exists ]] || die "VM name already exists ($exists). Choose --name or use --resume."
+choose_size
 if [[ $mode == check ]]; then
     echo 'Check only. Write access, available space and actual boot are not tested.'
     exit 0
@@ -384,10 +464,7 @@ verify "$target" || die 'Published ISO failed verification.'
 xe sr-scan uuid="$iso_sr"
 cdid=$(xe vdi-list sr-uuid="$iso_sr" location="$file" --minimal)
 uuid "$cdid" || die 'Rescan did not find exactly one matching ISO VDI.'
-for path in "$state" "$state/vms" "$launcher" "$conf"; do
-    [[ ! -L $path ]] || die "Unexpected symlink at $path"
-done
-install -d -m 0755 "$state" "$state/vms"
+prepare_dirs
 vm=$(xe vm-install template="$template" new-name-label="$name" sr-uuid="$disk_sr")
 uuid "$vm" || die 'VM creation returned an invalid UUID.'
 echo "Created VM $vm. Record this UUID. Partial builds are never auto-deleted."
@@ -409,7 +486,7 @@ helper=$(disk 'UEFI SATA helper' 8MiB)
 uuid "$helper" || die 'Helper VDI creation failed.'
 echo "Helper VDI $helper"
 xe vdi-import uuid="$helper" filename="$tmp/helper.img" format=raw
-system=$(disk system 2GiB)
+system=$(disk system "${disk_gib}GiB")
 echo "System VDI $system"
 helper_vbd=$(attach "$helper" 0 Disk RO)
 system_vbd=$(attach "$system" 1 Disk RW)
@@ -417,17 +494,7 @@ dvd=$(attach "$cdid" 2 CD RO)
 uuid "$helper_vbd" && uuid "$system_vbd" && uuid "$dvd" || die 'Attachment failure.'
 echo "$host $helper_vbd $system_vbd $dvd" > "$state/$vm.devices"
 install -m 0644 /dev/null "$state/vms/$vm"
-echo "If disconnected after setup, reconnect to this host and run: bash $script --resume $vm"
-if ! check_launcher; then
-    install -m 0755 "$root/host/zealos-qemu-wrapper" "$launcher"
-    printf 'upstream-compat-qemu-dm-wrapper=%s\n' "$launcher" > "$tmp/90-zealous.conf"
-    install -m 0644 "$tmp/90-zealous.conf" "$conf"
-    echo 'Restarting the management toolstack. Wait for this host to report live and enabled.'
-    xe-toolstack-restart
-    for ((i=0; i<90; i++)); do
-        if live 2>/dev/null; then break; fi
-        sleep 3
-    done
-fi
+echo "If disconnected after setup, reconnect to this host and run: bash $run_script --resume $vm"
+install_launcher
 verify_vm
 start
