@@ -8,3 +8,4 @@ echo "$expected" | sha256sum -c -
 bash tests/launcher.sh
 bash tests/setup.sh setup.sh
 bash tests/setup.sh zealous.sh
+bash tests/quickstart.sh

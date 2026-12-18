@@ -15,13 +15,51 @@ Use Other install media, HVM, UEFI with Secure Boot off, disk before DVD (`cd`),
 | XAPI slot | Attachment | Path |
 | --- | --- | --- |
 | 0 | 8 MiB raw UEFI helper, read only | Xen firmware sees the EFI system partition. The launcher omits its emulated disk frontend. |
-| 1 | New 2 GiB system VDI, read/write | AHCI port 0, unit 0 |
+| 1 | System VDI, 2 GiB by default, read/write | AHCI port 0, unit 0 |
 | 2 | Read-only ISO, then empty DVD | AHCI port 1, unit 0 |
 
 - `/usr/local/sbin/zealous-qemu-wrapper` runs before the vendor wrapper. The original `/usr/lib64/xen/bin/qemu-wrapper` remains intact.
 - `/etc/xenopsd.conf.d/90-zealous.conf` selects this wrapper on the local host. Setup refuses an existing different wrapper. Do not stack drop-ins.
 - `/etc/zealous/vms/VM_UUID` is an empty marker. The wrapper reads the runtime domain's VM UUID from XenStore, checks the marker and passes all unselected domains through to the stock launcher. The selected VM requires the expected compatibility-profile device names.
 - `/etc/zealous/VM_UUID.devices` records the host and three VBD UUIDs. Resume and finish verify the attachment identities. These commands manage only guests created by this script.
+
+## Pool cold starts
+
+**The EFI disk can travel with the VM. The launcher must be present on each eligible host.** A [resource pool](https://docs.xcp-ng.org/management/hosts-pools/) replicates XAPI metadata. It does not distribute a custom dom0 executable, configuration drop-in or opt-in marker. The following procedure is for controlled, powered-off moves. It has not been validated for live migration, automatic restart, HA or rolling upgrades.
+
+1. Finish installation and verify a cold boot on the original host first. Eject the ISO. Put **both** the helper VDI and the system VDI on shared SRs attached to each intended host. Keep all three VBD slots unchanged. If installing from another host, the attached ISO also needs to be accessible there.
+2. Inspect the halted VM and candidate host UUIDs through XAPI. The `possible-hosts` field accounts for XAPI constraints, but it cannot tell whether a custom launcher is present.
+
+   ```bash
+   xe host-list params=uuid,name-label,enabled,host-metrics-live
+   xe vm-list uuid=VM_UUID params=name-label,power-state,affinity,possible-hosts
+   xe vbd-list vm-uuid=VM_UUID params=userdevice,type,mode,empty,vdi-uuid
+   xe vdi-list uuid=VDI_UUID params=sr-uuid,name-label
+   xe pbd-list sr-uuid=SR_UUID params=host-uuid,currently-attached
+   ```
+
+   Replace the placeholders with verified UUIDs. Check each VDI and its SR separately. Host [affinity](https://docs.xcp-ng.org/appendix/cli_reference/#vm-parameters) is a preference. It does not enforce placement.
+3. On each additional eligible host, one at a time, use the same pinned [launcher-only command](README.md#launcher-only). Check that no backups or exports are active before proceeding. Allow XAPI to recover and verify the host is enabled and live before continuing. The script uses [xe-toolstack-restart](https://docs.xcp-ng.org/management/manage-locally/api/#restarting-the-api) only when installing new files.
+4. Use a trusted configuration-management system to distribute **only the empty marker for this VM** from the original host to the same path on the prepared host, `/etc/zealous/vms/VM_UUID`. Keep it a root-owned regular file with mode 0644 in root-owned directories. Match the VM UUID and check the VBD layout first. This opt-in enables the custom SATA mapping. Never copy the original host's `.devices` record to another host. It binds `--resume` and `--finish` to the provisioning host.
+5. With the VM halted, explicitly [start it on the chosen host](https://docs.xcp-ng.org/appendix/cli_reference/#vm-start). Check actual placement and the console. Confirm both FAT32 drives and an empty DVD. Repeat separately on each intended host before relying on it.
+
+   ```bash
+   xe vm-start uuid=VM_UUID on=HOST_UUID
+   xe vm-list uuid=VM_UUID params=power-state,resident-on
+   ```
+
+If a target fails, return the halted VM to a verified host and remove the affected host's marker. Do not enable automatic failover based on this checklist.
+
+## Which parts can use supported APIs?
+
+| Operation | Recommended interface |
+| --- | --- |
+| Storage and VM lifecycle | Use [xe through XAPI](https://docs.xcp-ng.org/management/manage-locally/cli/) for SR discovery and scans, VM creation, [VDI creation](https://docs.xcp-ng.org/appendix/cli_reference/#vdi-create) and import, VBD attachment, ejection and explicit start. For larger deployments use Xen Orchestra as the central control plane. |
+| ISO publication | Use a writable ISO library or pre-stage the exact release file through an authorized repository workflow. Reusing an existing verified ISO avoids relying on the host's mount being writable. |
+| AHCI controller | The [8.3 XAPI package](https://github.com/xcp-ng-rpms/xapi/blob/8.3/SPECS/xapi.spec) uses Xenopsd. The examined profiles offer [IDE in compatibility mode](https://github.com/xapi-project/xen-api/blob/v26.1.23/ocaml/xenopsd/xc/device.ml#L2699-L2707) and [IDE or NVMe in UEFI mode](https://github.com/xapi-project/xen-api/blob/v26.1.23/ocaml/xenopsd/xc/device.ml#L2826-L2839). No documented XCP-ng 8.3 per-VM option was found to put both hard disk and DVD on AHCI. The launcher relies on version-specific QEMU arguments. |
+| Port initialization | An upstream ZealOS change to start FIS reception before checking signatures could remove the helper. It would still need an AHCI controller. Native ZealOS support for the standard IDE disk and ATAPI DVD could remove both workarounds. These are potential upstream changes. |
+
+[XCP-ng explicitly advises against managing guests with xl](https://docs.xcp-ng.org/project/architecture/#xapi-architecture). Upstream Xen has [hdtype=ahci](https://xenbits.xen.org/docs/4.17-testing/man/xl.cfg.5.html), but [libxl 4.17](https://github.com/xen-project/xen/blob/RELEASE-4.17.0/tools/libs/light/libxl_dm.c#L1932-L2006) still puts the CD on IDE. Do not mix the two toolstacks or rely on an arbitrary `platform:hdtype` key to rewire devices.
 
 ## Failure and recovery
 
@@ -68,6 +106,6 @@ When deliberately replacing the tested image, review the build, regenerate the b
 | XCP-ng 8.3 with the bundled EFI helper and a manually configured per-VM launcher | ZealOS 2.03.122 installed to C and D from the hybrid ISO. At Reboot Now the VM was powered off and the ISO ejected. With the tray verified empty, a cold start reached the graphical desktop and the C:/Home shell. |
 | Installed guest | `DriveRep;` showed both FAT32 partitions. `SATARep;` showed a QEMU hard disk on port 0 and an empty DVD on port 1. `2+2;` returned 4. The empty DVD can cause a transient ATAPI capacity warning or a delay during probing. |
 | Standalone preflight on XCP-ng 8.3 | Verified automatic and named SR selection, read-only share detection, reuse of an ISO with a matching digest, and conflict detection for custom launchers. |
-| Generalized launcher and complete provisioning flow | Tested offline with simulated Xen, SRs, downloads, restart and power transitions. The live installation used manual provisioning. The generalized script has not been tested end to end on a live pool. |
+| Generalized launcher and complete provisioning flow | Tested offline with simulated Xen, SRs, downloads, restart and power transitions, including interactive sizes and repeated launcher-only installation. The live installation used manual provisioning. The generalized script has not been tested end to end on a live pool. |
 
 Future upstream builds or host updates can change the results. See the [upstream installer](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Misc/OSInstall.ZC) for the two-pass installation workflow.

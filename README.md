@@ -4,27 +4,47 @@ Install [ZealOS](https://github.com/Zeal-Operating-System/ZealOS) in a new XCP-n
 
 **Experimental lab use only.** Setup installs a host-wide Xenopsd launcher with a per-VM UUID check. The first installation runs `xe-toolstack-restart`. Schedule a maintenance window, finish backups and migrations first, and expect XO Lite to disconnect briefly. A broken launcher can affect new VM starts on that host. Keep a separate management shell available. Read [how it works and how to roll back](DESIGN.md) before running it.
 
-## 1. Choose the host
+## Quick start
 
-Run as root in **dom0 on the XCP-ng 8.3 host that will run this guest**. Use SSH or its local console. The pool master works if it is also the target host. You need outbound HTTPS to GitHub, the stock **Other install media** template, 1 GiB of guest RAM, at least 2 GiB plus storage overhead for two disks, and space for the ISO. No compiler or Git installation is needed on the host.
-
-Download [zealous.sh](zealous.sh) into a private working directory and review it. This file includes the launcher, release parser and compressed EFI disk. The ISO comes from the official release at runtime. For repeatable deployments replace `main` in the URL with a reviewed commit SHA.
+Run as root over SSH or at the local console of the **XCP-ng 8.3 host that will run the guest**. On a pool, choose the target host before starting. The full command below installs the launcher, imports the latest ZealOS hybrid ISO, provisions the VM and prints its console URL. **No clone or compiler is required.**
 
 ```bash
-workdir=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$workdir" || exit 1
-echo "Save this working directory for the finish step: $workdir"
-curl -fLsS https://raw.githubusercontent.com/closure-labs/zealous/main/zealous.sh -o zealous.sh
-less zealous.sh
-bash zealous.sh --list-srs
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/9965b5c78a1f27c59c5ce18e5afcd4d18e24b5a7/zealous.sh -o zealous.sh && echo 'a015104cbcd0013ac1e52458bd86881eb40fae38633f168557862fe4c92ac4a8  zealous.sh' | sha256sum -c - && bash zealous.sh
 ```
 
-## 2. Pick storage and start setup
+The command downloads a [pinned script](https://github.com/closure-labs/zealous/blob/9965b5c78a1f27c59c5ce18e5afcd4d18e24b5a7/zealous.sh) to a private directory, verifies its SHA-256, and runs it with your terminal available for prompts. Review the script before granting root access. The pin covers the installer script. ZealOS itself comes from the rolling upstream release. Save the printed script path and VM UUID for the finish step.
+
+1. Review the selected storage. If you need to choose by SR name, follow [storage selection](#storage-selection) below. To preview without provisioning, append `--check` to the one-liner.
+2. At **System VDI size in GiB**, press **Enter** for **2 GiB** or enter a different whole number. Type **YES** at the separate provisioning prompt.
+3. Open the printed XO Lite console link and [continue in the guest](#continue-in-xo-lite). Skip the other setup examples once the VM is running.
+
+### Launcher only
+
+To prepare a host **without downloading an ISO, creating a guest or opting in any VM**, use this alternative. It still asks before installing the host launcher and restarting the toolstack. Repeating it with identical files skips the restart. It refuses conflicting launchers.
+
+```bash
+d=$(mktemp -d /var/tmp/zealous.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/zealous/9965b5c78a1f27c59c5ce18e5afcd4d18e24b5a7/zealous.sh -o zealous.sh && echo 'a015104cbcd0013ac1e52458bd86881eb40fae38633f168557862fe4c92ac4a8  zealous.sh' | sha256sum -c - && bash zealous.sh --launcher-only
+```
+
+For additional hosts, follow the [pool cold-start checklist](DESIGN.md#pool-cold-starts). This command only prepares the current host. It does not modify other pool members.
+
+## System disk size
+
+**2 GiB** was verified through installation and cold boot. The [ZealOS installation guide](https://zeal-operating-system.github.io/Doc/Install.DD.html) recommends a couple of gigabytes. Its [VM installer](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Misc/OSInstall.ZC#L268-L336) divides the disk roughly equally between C and D and installs to both. The default gives each about 1 GiB. For example, request 8 GiB to give each about 4 GiB.
+
+- `--disk-gib 8` sets the new system VDI to 8 GiB and skips only the size prompt. It never resizes an existing disk. The read-only EFI helper stays at 8 MiB.
+- The accepted input is 1–2040 whole GiB, without a unit suffix. This is an input range, not a guarantee of guest compatibility. Only 2 GiB was tested end to end. The upper guard follows the [XCP-ng VHD limit](https://docs.xcp-ng.org/installation/requirements/#storage). Check free space, quotas and the SR's own limits before provisioning.
+- `--check` and `--yes` use 2 GiB unless you supply `--disk-gib`. Only `--yes` approves changes automatically. Neither flag answers guest prompts or approves a forced shutdown.
+
+## Storage selection
+
+You need outbound HTTPS to GitHub, the stock **Other install media** template, 1 GiB of guest RAM and space for the selected disk, helper, storage overhead and ISO. The quick start leaves you in the download directory. From there, run `bash zealous.sh --list-srs` to see names and UUIDs. If you prefer to inspect the code first, use the quick-start line with its final `bash zealous.sh` replaced by `less zealous.sh`.
 
 Use the **exact SR names** from the listing, with quotes around spaces. Replace the angle-bracketed placeholders with your own labels. UUIDs also work. Run the check first, review the host, both SRs and the download URL, then run the same command without `--check`.
 
 ```bash
-bash zealous.sh --check --iso-sr "<ISO SR label>" --disk-sr "<disk SR label>"
-bash zealous.sh --iso-sr "<ISO SR label>" --disk-sr "<disk SR label>"
+bash zealous.sh --check --disk-gib 8 --iso-sr "<ISO SR label>" --disk-sr "<disk SR label>"
+bash zealous.sh --disk-gib 8 --iso-sr "<ISO SR label>" --disk-sr "<disk SR label>"
 ```
 
 Alternatively run `bash zealous.sh` for automatic selection. Type **YES** when asked. Keep the VM UUID and console URL it prints.
@@ -44,7 +64,7 @@ bash zealous.sh --local-iso --disk-sr "<disk SR label>" --name "<new VM name>"
 
 This creates or reuses a local ISO SR at `/var/opt/zealous-iso`, consuming dom0 disk space. Keep the ISO until installation finishes. The optional `--yes` bypasses the setup confirmation, including the toolstack restart. It never answers guest prompts or approves a forced shutdown.
 
-## 3. Continue in XO Lite
+## Continue in XO Lite
 
 The printed link means XAPI reports the VM running. Check the guest console to verify the installer actually loaded. If disconnected, wait for the host to be live and enabled, log in again and run `bash zealous.sh --resume VM_UUID` with your UUID. This starts a halted, fully configured guest or prints the link for one already running.
 
@@ -56,9 +76,9 @@ Click inside the console. Wait for the ZealOS logo, then press Space if needed.
 | Installing inside a virtual machine, if asked | **Y** |
 | Upgrade or new installation | **I** |
 
-**The new installation repartitions the first SATA hard disk.** Use only the fresh VM with the supplied layout. Do not attach any other writable disks. The guest should see a 2 GiB disk on SATA 0 and an ATAPI DVD on SATA 1. It installs to C and D in sequence. Large files can take several minutes. Wait for **Reboot Now**.
+**The new installation repartitions the first SATA hard disk.** Use only the fresh VM with the supplied layout. Do not attach any other writable disks. The guest should see the chosen system disk on SATA 0 and an ATAPI DVD on SATA 1. It installs to C and D in sequence. Large files can take several minutes. Wait for **Reboot Now**.
 
-## 4. Eject and verify disk boot
+## Eject and verify disk boot
 
 Leave the installer at **Reboot Now**. Run the exact finish command printed during setup, replacing the placeholder below with the VM UUID. Type **YES** only when copying and bootloader generation have finished. The script cannot read the guest prompt.
 
@@ -74,7 +94,7 @@ SATARep;
 2+2;
 ```
 
-Check for C and D, the QEMU disk, and the result 4. The empty DVD probe can take several seconds. If the animated logo returns, move the mouse or press Space to dismiss the screensaver. A disk-only start still needs the helper. Start on the configured host every time. Host affinity alone does not prevent migration or failover.
+Check for C and D, the QEMU disk, and the result 4. The empty DVD probe can take several seconds. If the animated logo returns, move the mouse or press Space to dismiss the screensaver. A disk-only start still needs the helper. Start on a verified host every time. Host affinity alone does not prevent migration or failover.
 
 ## Troubleshooting and source
 
