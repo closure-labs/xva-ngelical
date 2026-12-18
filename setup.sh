@@ -16,6 +16,10 @@ ovmf= ovmf_sha= boot=auto download_ovmf=no
 inventory=/etc/xensource-inventory
 api=https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest
 helper_sha=d02de4183779c5d8d27e703f569ec43e34361a3c82dcfa7b796a3bffe7868ef3
+xva_url=https://github.com/closure-labs/zealous/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva
+xva_size=32093332
+xva_sha=84c66f3123034a4d6a6ddff8c6a843fd1f3dbc96f95cf9061d1c06dd9c196587
+xva_file=
 iso_sr= disk_sr= name=ZealOS named=no mode=setup vm= tmp= partial= yes=no local_iso=no
 script=$(basename "$0")
 printf -v run_script '%q' "$(readlink -f "$0")"
@@ -47,6 +51,7 @@ choose_size() {
 usage() {
     cat <<HELP
 bash $script [--check] [--name NAME] [--disk-gib N] [--iso-sr LABEL_OR_UUID | --local-iso] [--disk-sr LABEL_OR_UUID] [--efi-helper | --ovmf-override FILENAME] [--yes]
+bash $script --import-xva <FILE|release> [--name NAME] [--disk-sr LABEL_OR_UUID] [--efi-helper | --ovmf-override FILENAME] [--yes]
 bash $script --launcher-only [--yes]
 bash $script --firmware-only [--yes]
 bash $script --resume VM_UUID
@@ -54,6 +59,8 @@ bash $script --finish VM_UUID
 
 Default: stage the pinned Xen firmware and use one system disk. If the pool
 or loader lacks override support, use the read-only EFI helper disk instead.
+--import-xva release  Download and boot the pinned, installed 2 GiB ZealOS appliance.
+--import-xva FILE     Import that same verified XVA from a local file. No ISO required.
 --disk-gib N     System disk in whole GiB, 1-$max_gib. Default $default_gib. Skips size prompt.
 --efi-helper     Force the stock firmware and 8 MiB helper disk.
 --ovmf-override FILENAME  Require this Xen OVMF file in $firmware_dir.
@@ -100,6 +107,7 @@ while (( $# )); do
                 shift
             fi ;;
         --firmware-only) set_mode firmware ;;
+        --import-xva) set_mode xva; xva_file=${2:?missing XVA path or release}; shift ;;
         --launcher-only) set_mode launcher ;;
         --name) name=${2:?missing name}; named=yes; shift ;;
         --iso-sr) iso_sr=${2:?missing ISO SR}; shift ;;
@@ -116,7 +124,12 @@ done
 if [[ $mode != setup && $mode != check && -n $disk_gib ]]; then
     die '--disk-gib applies only to a new VM or its preflight. Existing disks are never resized.'
 fi
-if [[ $mode != setup && $mode != check && $boot != auto ]]; then
+if [[ $mode == xva ]]; then
+    [[ -z $iso_sr && $local_iso == no ]] || die 'An XVA import does not use an ISO SR.'
+    [[ $named == yes ]] || name='ZealOS Appliance'
+    disk_gib=2
+fi
+if [[ $mode != setup && $mode != check && $mode != xva && $boot != auto ]]; then
     die 'Boot method options apply only to a new VM or its preflight. Resume and finish use the recorded layout.'
 fi
 if [[ $mode == firmware && ( $named == yes || -n $iso_sr || -n $disk_sr || $local_iso == yes ) ]]; then
@@ -407,14 +420,16 @@ if [[ $mode == launcher ]]; then
     exit 0
 fi
 plan_firmware
-commands=(curl sha256sum mountpoint)
+commands=(sha256sum)
+if [[ $mode != xva ]]; then
+    commands+=(curl mountpoint)
+elif [[ $xva_file == release ]]; then
+    commands+=(curl)
+fi
 if [[ -z $ovmf ]]; then commands+=(bunzip2 base64); fi
 for cmd in "${commands[@]}"; do
     command -v "$cmd" >/dev/null || die "Missing $cmd"
 done
-py=$(command -v python3 || command -v python) || die 'Python 2.7 or 3 is required.'
-template=$(xe template-list name-label='Other install media' --minimal)
-uuid "$template" || die 'Expected one Other install media template.'
 select_sr() {
     local label=$1 candidates id ids attached shared
     shift
@@ -461,56 +476,126 @@ fi
 uuid "$disk_sr" && uuid "$(pbd "$disk_sr")" &&
     [[ $(xe sr-param-get uuid="$disk_sr" param-name=content-type) == user ]] ||
     die 'Specify an attached user disk SR with --disk-sr UUID.'
-iso_dir=/var/opt/zealous-iso
-if [[ $local_iso == yes ]]; then
-    iso_sr=$(xe sr-list type=iso name-label="Zealous ISO $host" --minimal)
-    [[ -n $iso_sr || ! -e $iso_dir ]] || die 'Local directory already exists. Register it and use --iso-sr.'
-else
-    [[ -n $iso_sr ]] || iso_sr=$(select_sr iso type=iso content-type=iso is-tools-sr=false)
-fi
-if [[ -n $iso_sr ]]; then
-    uuid "$iso_sr" && [[ $(xe sr-list uuid="$iso_sr" type=iso is-tools-sr=false --minimal) == "$iso_sr" ]] ||
-        die 'Invalid ISO SR or guest tools SR.'
-    pb=$(pbd "$iso_sr")
-    uuid "$pb" || die 'ISO SR is not attached on this host.'
-    cfg() { xe pbd-param-get uuid="$pb" param-name=device-config param-key="$1" 2>/dev/null || true; }
-    if [[ $(cfg legacy_mode) == true ]]; then
-        base=$(cfg location)
-        [[ $base == /* && $base != / ]] || die 'Invalid legacy ISO location.'
+# Import only the single pinned appliance. Always consume a private copy so
+# changing the input pathname cannot substitute an unverified VM at import.
+check_xva() {
+    [[ -f $1 && ! -L $1 && -r $1 && $(stat -c %s -- "$1") == "$xva_size" ]] ||
+        die 'Expected a readable regular XVA of the pinned size. Symlinks are not supported.'
+    [[ $(sha256sum < "$1" | cut -d' ' -f1) == "$xva_sha" ]] || die 'XVA SHA-256 mismatch.'
+}
+stage_xva() {
+    if [[ $xva_file == release ]]; then
+        fetch --max-time 900 --max-filesize "$xva_size" "$xva_url" -o "$tmp/appliance.xva" ||
+            die 'XVA download failed.'
     else
-        base=/run/sr-mount/$iso_sr
-        mountpoint -q "$base" || die "Missing mount at $base"
+        cp --no-dereference -- "$xva_file" "$tmp/appliance.xva"
     fi
-    sub=$(cfg iso_path)
-    iso_dir=$(realpath -e "$base/${sub#/}") || die 'ISO directory cannot be resolved.'
-    [[ $iso_dir != / && -d $iso_dir && $iso_dir/ == "$(realpath -e "$base")/"* ]] || die 'Invalid ISO subdirectory.'
-    [[ $local_iso == no || $iso_dir == /var/opt/zealous-iso ]] || die 'Unexpected local SR path.'
-fi
-asset=$(fetch "$api" | "$py" "$root/efi/release.py")
-read -r url digest size <<< "$asset"
-file=${url##*/}
-target=$iso_dir/$file
-verify() {
-    [[ -f $1 && ! -L $1 && $(stat -c %s "$1") == "$size" ]] &&
-        [[ $(sha256sum "$1" | cut -d' ' -f1) == "$digest" ]]
+    check_xva "$tmp/appliance.xva"
+    echo 'Verified XVA size and SHA-256.'
+}
+import_xva() {
+    local before all platform
+    before=$(xe vm-list --minimal)
+    vm=$(xe vm-import filename="$tmp/appliance.xva" sr-uuid="$disk_sr")
+    uuid "$vm" || die 'XVA import did not return one VM UUID. Inspect the import in XO.'
+    echo "Imported VM $vm. Record this UUID. Partial builds are never auto-deleted."
+    [[ ,$before, != *,"$vm",* && ! -e $state/$vm.devices && ! -L $state/$vm.devices &&
+        ! -e $state/vms/$vm && ! -L $state/vms/$vm ]] || die 'Refusing to configure an existing VM UUID.'
+    [[ $(xe vm-list uuid="$vm" is-control-domain=false is-a-template=false is-a-snapshot=false power-state=halted --minimal) == "$vm" ]] ||
+        die 'The import must be a halted, regular VM.'
+
+    system_vbd=$(xe vbd-list vm-uuid="$vm" userdevice=1 type=Disk mode=RW empty=false --minimal)
+    uuid "$system_vbd" || die 'Expected a writable system disk in slot 1.'
+    system=$(xe vbd-param-get uuid="$system_vbd" param-name=vdi-uuid)
+    uuid "$system" && [[ $(xe vdi-list uuid="$system" sr-uuid="$disk_sr" virtual-size=2147483648 read-only=false --minimal) == "$system" &&
+        $(xe vbd-list vdi-uuid="$system" --minimal) == "$system_vbd" ]] ||
+        die 'Expected a dedicated 2 GiB system VDI on the requested SR.'
+    echo "System VDI $system"
+    all=$(xe vbd-list vm-uuid="$vm" --minimal)
+    if [[ $all == "$system_vbd" ]]; then
+        xe vbd-create vm-uuid="$vm" device=2 type=CD mode=RO bootable=true >/dev/null
+        all=$(xe vbd-list vm-uuid="$vm" --minimal)
+    fi
+    dvd=$(xe vbd-list vm-uuid="$vm" userdevice=2 type=CD mode=RO empty=true --minimal)
+    uuid "$dvd" && [[ $all == "$system_vbd,$dvd" || $all == "$dvd,$system_vbd" ]] ||
+        die 'Expected only the system disk and an empty read-only DVD in slot 2.'
+
+    # The appliance contains a firmware override. The stock helper
+    # layout must never retain that setting, including on a filtered pool.
+    if [[ -z $ovmf ]]; then
+        platform=$(xe vm-param-get uuid="$vm" param-name=platform)
+        if [[ $platform == *ovmf-override* ]]; then
+            xe vm-param-remove uuid="$vm" param-name=platform param-key=ovmf-override
+            platform=$(xe vm-param-get uuid="$vm" param-name=platform)
+            [[ $platform != *ovmf-override* ]] || die 'Could not clear the imported firmware override.'
+        fi
+    fi
+    xe vm-param-set uuid="$vm" name-label="$name"
 }
 echo "Host: $host_name ($host)   New VM: $name"
 echo "Disk SR: $(xe sr-param-get uuid="$disk_sr" param-name=name-label) ($disk_sr)"
-if [[ -n $iso_sr ]]; then
-    echo "ISO SR: $(xe sr-param-get uuid="$iso_sr" param-name=name-label) ($iso_sr)"
+if [[ $mode == xva ]]; then
+    [[ $xva_size =~ ^[1-9][0-9]*$ && $xva_sha =~ ^[0-9a-f]{64}$ ]] || die 'No pinned XVA release in this build.'
+    if [[ $xva_file == release ]]; then
+        echo "XVA: $xva_url"
+    else
+        check_xva "$xva_file"
+        echo "XVA: $xva_file"
+    fi
+    echo "Installed appliance: $xva_size bytes, SHA-256: $xva_sha"
 else
-    echo 'ISO SR: new local ISO SR'
+    py=$(command -v python3 || command -v python) || die 'Python 2.7 or 3 is required.'
+    template=$(xe template-list name-label='Other install media' --minimal)
+    uuid "$template" || die 'Expected one Other install media template.'
+    iso_dir=/var/opt/zealous-iso
+    if [[ $local_iso == yes ]]; then
+        iso_sr=$(xe sr-list type=iso name-label="Zealous ISO $host" --minimal)
+        [[ -n $iso_sr || ! -e $iso_dir ]] || die 'Local directory already exists. Register it and use --iso-sr.'
+    else
+        [[ -n $iso_sr ]] || iso_sr=$(select_sr iso type=iso content-type=iso is-tools-sr=false)
+    fi
+    if [[ -n $iso_sr ]]; then
+        uuid "$iso_sr" && [[ $(xe sr-list uuid="$iso_sr" type=iso is-tools-sr=false --minimal) == "$iso_sr" ]] ||
+            die 'Invalid ISO SR or guest tools SR.'
+        pb=$(pbd "$iso_sr")
+        uuid "$pb" || die 'ISO SR is not attached on this host.'
+        cfg() { xe pbd-param-get uuid="$pb" param-name=device-config param-key="$1" 2>/dev/null || true; }
+        if [[ $(cfg legacy_mode) == true ]]; then
+            base=$(cfg location)
+            [[ $base == /* && $base != / ]] || die 'Invalid legacy ISO location.'
+        else
+            base=/run/sr-mount/$iso_sr
+            mountpoint -q "$base" || die "Missing mount at $base"
+        fi
+        sub=$(cfg iso_path)
+        iso_dir=$(realpath -e "$base/${sub#/}") || die 'ISO directory cannot be resolved.'
+        [[ $iso_dir != / && -d $iso_dir && $iso_dir/ == "$(realpath -e "$base")/"* ]] || die 'Invalid ISO subdirectory.'
+        [[ $local_iso == no || $iso_dir == /var/opt/zealous-iso ]] || die 'Unexpected local SR path.'
+    fi
+    asset=$(fetch "$api" | "$py" "$root/efi/release.py")
+    read -r url digest size <<< "$asset"
+    file=${url##*/}
+    target=$iso_dir/$file
+    verify() {
+        [[ -f $1 && ! -L $1 && $(stat -c %s "$1") == "$size" ]] &&
+            [[ $(sha256sum "$1" | cut -d' ' -f1) == "$digest" ]]
+    }
+    if [[ -n $iso_sr ]]; then
+        echo "ISO SR: $(xe sr-param-get uuid="$iso_sr" param-name=name-label) ($iso_sr)"
+    else
+        echo 'ISO SR: new local ISO SR'
+    fi
+    echo "ISO: $target"
+    if [[ -n $iso_sr && ! -e $target && ! -w $iso_dir ]]; then
+        echo 'ISO directory appears read-only. Pre-stage the ISO or use --local-iso.' >&2
+    fi
+    echo "$url   SHA-256: $digest"
+    if [[ -e $target || -L $target ]]; then
+        verify "$target" || die 'Existing ISO differs from GitHub digest. No overwrite attempted.'
+        echo 'Verified existing ISO.'
+    fi
+    echo "Keep the script for the finish step: $run_script"
 fi
-echo "ISO: $target"
-if [[ -n $iso_sr && ! -e $target && ! -w $iso_dir ]]; then
-    echo 'ISO directory appears read-only. Pre-stage the ISO or use --local-iso.' >&2
-fi
-echo "$url   SHA-256: $digest"
-if [[ -e $target || -L $target ]]; then
-    verify "$target" || die 'Existing ISO differs from GitHub digest. No overwrite attempted.'
-    echo 'Verified existing ISO.'
-fi
-echo "Keep the script for the finish step: $run_script"
 echo 'Installs a host launcher and restarts the management toolstack on first setup.'
 echo 'Use a maintenance window. Existing backups or other management tasks may be interrupted.'
 check_conflicts
@@ -521,39 +606,50 @@ if [[ $mode == check ]]; then
     echo 'Check only. Write access, available space and actual boot are not tested.'
     exit 0
 fi
-if [[ -n $ovmf ]]; then
+if [[ $mode == xva ]]; then
+    confirm "Import the installed appliance as a new VM, prepare this host and start it?"
+elif [[ -n $ovmf ]]; then
     confirm "Create a new VM with one VDI, firmware $ovmf and the AHCI launcher?"
-    stage_firmware
 else
     confirm 'Create a new VM with two VDIs and install the launcher?'
 fi
 tmp=$(mktemp -d)
-if [[ -z $ovmf ]]; then
+if [[ $mode == xva ]]; then stage_xva; fi
+if [[ -n $ovmf ]]; then
+    stage_firmware
+else
     base64 -d "$root/efi/helper.img.bz2.b64" | bunzip2 > "$tmp/helper.img"
     echo "$helper_sha  $tmp/helper.img" | sha256sum -c -
 fi
-if [[ -z $iso_sr ]]; then
-    mkdir -m 755 "$iso_dir"
-    iso_sr=$(xe sr-create host-uuid="$host" type=iso content-type=iso name-label="Zealous ISO $host" \
-        device-config:location="$iso_dir" device-config:legacy_mode=true)
-    uuid "$iso_sr" || die 'Local SR registration failed.'
+if [[ $mode == xva ]]; then
+    prepare_dirs
+    import_xva
+else
+    if [[ -z $iso_sr ]]; then
+        mkdir -m 755 "$iso_dir"
+        iso_sr=$(xe sr-create host-uuid="$host" type=iso content-type=iso name-label="Zealous ISO $host" \
+            device-config:location="$iso_dir" device-config:legacy_mode=true)
+        uuid "$iso_sr" || die 'Local SR registration failed.'
+    fi
+    if [[ ! -e $target ]]; then
+        partial=$(mktemp "$iso_dir/.zealous.XXXXXXXX") ||
+            die "Cannot write to ISO SR. Upload $url there, then rerun, or explicitly select --local-iso."
+        fetch "$url" -o "$partial"
+        verify "$partial" || die 'ISO size or SHA-256 mismatch.'
+        chmod 644 "$partial"
+        mv -n "$partial" "$target"
+    fi
+    verify "$target" || die 'Published ISO failed verification.'
+    xe sr-scan uuid="$iso_sr"
+    cdid=$(xe vdi-list sr-uuid="$iso_sr" location="$file" --minimal)
+    uuid "$cdid" || die 'Rescan did not find exactly one matching ISO VDI.'
+    prepare_dirs
+    vm=$(xe vm-install template="$template" new-name-label="$name" sr-uuid="$disk_sr")
+    uuid "$vm" || die 'VM creation returned an invalid UUID.'
+    echo "Created VM $vm. Record this UUID. Partial builds are never auto-deleted."
+    existing_vbds=$(xe vbd-list vm-uuid="$vm" --minimal)
+    [[ -z $existing_vbds ]] || die 'Template already has disks. Inspect before proceeding.'
 fi
-if [[ ! -e $target ]]; then
-    partial=$(mktemp "$iso_dir/.zealous.XXXXXXXX") ||
-        die "Cannot write to ISO SR. Upload $url there, then rerun, or explicitly select --local-iso."
-    fetch "$url" -o "$partial"
-    verify "$partial" || die 'ISO size or SHA-256 mismatch.'
-    chmod 644 "$partial"
-    mv -n "$partial" "$target"
-fi
-verify "$target" || die 'Published ISO failed verification.'
-xe sr-scan uuid="$iso_sr"
-cdid=$(xe vdi-list sr-uuid="$iso_sr" location="$file" --minimal)
-uuid "$cdid" || die 'Rescan did not find exactly one matching ISO VDI.'
-prepare_dirs
-vm=$(xe vm-install template="$template" new-name-label="$name" sr-uuid="$disk_sr")
-uuid "$vm" || die 'VM creation returned an invalid UUID.'
-echo "Created VM $vm. Record this UUID. Partial builds are never auto-deleted."
 boot_layout='UEFI helper 0'
 if [[ -n $ovmf ]]; then
     xe vm-param-set uuid="$vm" platform:ovmf-override="$ovmf"
@@ -564,8 +660,6 @@ xe vm-param-set uuid="$vm" affinity="$host" HVM-boot-params:firmware=uefi HVM-bo
     name-description="ZealOS lab. Start only on $host_name. Keep $boot_layout, system 1 and DVD 2."
 xe vm-param-set uuid="$vm" platform:device-model=qemu-upstream-compat
 xe vm-memory-limits-set uuid="$vm" static-min=1GiB static-max=1GiB dynamic-min=1GiB dynamic-max=1GiB
-existing_vbds=$(xe vbd-list vm-uuid="$vm" --minimal)
-[[ -z $existing_vbds ]] || die 'Template already has disks. Inspect before proceeding.'
 disk() {
     xe vdi-create name-label="$name $1" sr-uuid="$disk_sr" type=user virtual-size="$2"
 }
@@ -582,10 +676,12 @@ if [[ -z $ovmf ]]; then
     helper_vbd=$(attach "$helper" 0 Disk RO)
     uuid "$helper_vbd" || die 'Helper attachment failure.'
 fi
-system=$(disk system "${disk_gib}GiB")
-echo "System VDI $system"
-system_vbd=$(attach "$system" 1 Disk RW)
-dvd=$(attach "$cdid" 2 CD RO)
+if [[ $mode != xva ]]; then
+    system=$(disk system "${disk_gib}GiB")
+    echo "System VDI $system"
+    system_vbd=$(attach "$system" 1 Disk RW)
+    dvd=$(attach "$cdid" 2 CD RO)
+fi
 uuid "$system_vbd" && uuid "$dvd" || die 'Attachment failure.'
 # Preserve the four-field record for existing helper installations.
 echo "$host $helper_vbd $system_vbd $dvd${ovmf:+ $ovmf $ovmf_sha}" > "$state/$vm.devices"

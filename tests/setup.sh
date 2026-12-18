@@ -37,6 +37,7 @@ chmod 0755 "$loader" "$edk"
 pinned=zealous-xen-20261117-3.fc45.fd
 target=$edk/$pinned
 export FIRMWARE_URL=https://github.com/closure-labs/zealous/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz
+export XVA_URL=https://github.com/closure-labs/zealous/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva
 printf 'Verified fixture\n' > "$pinned"
 truncate -s 4194304 "$pinned"
 tar -czf bundle -C "$LAB" "$pinned"
@@ -54,6 +55,13 @@ while (( $# )); do
         -o|--output) shift; dest=$1 ;;
         https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest) src=release ;;
         https://github.com/Zeal-Operating-System/ZealOS/releases/download/latest/"$ISO") src=asset ;;
+        "$XVA_URL")
+            case ${XVA_ERROR:-} in
+                offline) exit 22 ;;
+                corrupt) src=corrupt.xva ;;
+                short) src=short.xva ;;
+                *) src=appliance.xva ;;
+            esac ;;
         "$FIRMWARE_URL")
             case ${DOWNLOAD:-ok} in
                 offline) exit 22 ;;
@@ -134,15 +142,41 @@ case $1 in
         esac ;;
     pbd-list) echo 00000000-0000-4000-8000-000000000011 ;;
     pbd-param-get) if [[ $* == *param-key=location* ]]; then echo '192.0.2.2:/iso'; fi ;;
-    vm-list|task-list) ;;
+    vm-list)
+        if [[ -n $uuid ]]; then
+            [[ $uuid == "$VM_ID" && $* == *'power-state=halted'* ]] || exit 1
+            if [[ ${XVA_ERROR:-} != running ]]; then echo "$VM_ID"; fi
+        elif [[ -n $(arg name-label "$@") ]]; then
+            if [[ ${XVA_ERROR:-} == duplicate ]]; then echo "$VM_ID"; fi
+        elif [[ ${XVA_ERROR:-} == existing ]]; then
+            echo "$HOST_ID,$VM_ID,$EXTRA_SR"
+        fi ;;
+    task-list) ;;
     template-list) echo 00000000-0000-4000-8000-000000000012 ;;
     vdi-list)
         library=$(arg sr-uuid "$@")
-        if [[ $library == "$ISO_SR" ]]; then folder=$MOUNT
+        if [[ $library == "$DISK_SR" ]]; then
+            [[ $uuid == "$OS_VDI" && $(arg virtual-size "$@") == 2147483648 && $(arg read-only "$@") == false ]] || exit 1
+            if [[ ${XVA_ERROR:-} != size ]]; then echo "$OS_VDI"; fi
+            exit 0
+        elif [[ $library == "$ISO_SR" ]]; then folder=$MOUNT
         elif [[ $library == "$EXTRA_SR" ]]; then folder="$LAB/var/opt/zealous-iso"
         else exit 1
         fi
         if [[ -f $folder/$ISO && $* == *"location=$ISO"* ]]; then echo "$ISO_VDI"; fi ;;
+    vm-import)
+        path=$(arg filename "$@")
+        [[ $path == "$TMPDIR/"*/appliance.xva && ! -L $path && $(arg sr-uuid "$@") == "$DISK_SR" ]] || exit 1
+        cmp "$LAB/appliance.xva" "$path" || exit 1
+        echo halted > "$LAB/power"
+        : > "$LAB/imported"
+        echo zealous-xen-20261117-3.fc45.fd > "$LAB/override"
+        echo 00000000-0000-4000-8000-000000000021 > "$LAB/slot1"
+        if [[ ${XVA_ERROR:-} != nodvd ]]; then
+            echo 00000000-0000-4000-8000-000000000022 > "$LAB/slot2"
+            : > "$LAB/empty"
+        fi
+        if [[ ${XVA_ERROR:-} == multiple ]]; then echo "$VM_ID,$HOST_ID"; else echo "$VM_ID"; fi ;;
     vm-install)
         [[ $* == *'template=00000000-0000-4000-8000-000000000012'* && $* == *"sr-uuid=$DISK_SR"* ]] || exit 1
         : > "$LAB/override"
@@ -153,12 +187,20 @@ case $1 in
             [[ $uuid == "$VM_ID" ]] || exit 1
             echo "$fw" > "$LAB/override"
         fi ;;
+    vm-param-remove)
+        [[ $uuid == "$VM_ID" && $param == platform && $(arg param-key "$@") == ovmf-override ]] || exit 1
+        if [[ ${XVA_ERROR:-} != retained ]]; then : > "$LAB/override"; fi ;;
     vm-param-get)
         case $param in
             power-state) cat "$LAB/power" ;;
             dom-id) echo 23 ;;
             name-label) echo ZealOS ;;
             platform)
+                if [[ -z $(arg param-key "$@") ]]; then
+                    echo 'vga: std'
+                    if [[ -s $LAB/override ]]; then echo "ovmf-override: $(cat "$LAB/override")"; fi
+                    exit 0
+                fi
                 [[ $uuid == "$VM_ID" && $(arg param-key "$@") == ovmf-override ]] || exit 1
                 if [[ ${FULL_PLATFORM:-} == yes ]]; then
                     echo "vga: std; ovmf-override: $(cat "$LAB/override"); videoram: 16"
@@ -170,14 +212,45 @@ case $1 in
         if [[ $* == *helper* ]]; then echo "$BOOT_VDI"; else echo "$OS_VDI"; fi ;;
     vbd-create)
         slot=$(arg device "$@")
+        if [[ -e $LAB/imported && $slot == 2 ]]; then
+            [[ $* != *vdi-uuid=* && $* != *empty=* && $* == *type=CD* && $* == *mode=RO* ]] || exit 1
+            : > "$LAB/empty"
+        fi
         printf '00000000-0000-4000-8000-00000000002%s\n' "$slot" | tee "$LAB/slot$slot" ;;
     vbd-list)
         slot=$(arg userdevice "$@")
+        if [[ -e $LAB/imported ]]; then
+            if [[ $(arg vdi-uuid "$@") == "$OS_VDI" ]]; then
+                cat "$LAB/slot1"
+                if [[ ${XVA_ERROR:-} == shared ]]; then echo "$EXTRA_SR"; fi
+                exit 0
+            fi
+            [[ $(arg vm-uuid "$@") == "$VM_ID" ]] || exit 1
+            case $(arg type "$@") in
+                Disk)
+                    [[ $slot == 1 && $* == *mode=RW* && $* == *empty=false* ]] || exit 1
+                    if [[ ${XVA_ERROR:-} == readonly ]]; then exit 0; fi ;;
+                CD)
+                    [[ $slot == 2 && $* == *mode=RO* && $* == *empty=true* ]] || exit 1
+                    if [[ ${XVA_ERROR:-} == media ]]; then exit 0; fi ;;
+            esac
+            if [[ -z $slot ]]; then
+                if [[ ${XVA_ERROR:-} == extra ]]; then echo "$EXTRA_SR,$(cat "$LAB/slot1"),$(cat "$LAB/slot2")"
+                elif [[ -e $LAB/slot2 ]]; then echo "$(cat "$LAB/slot2"),$(cat "$LAB/slot1")"
+                else cat "$LAB/slot1"
+                fi
+                exit 0
+            fi
+        fi
         if [[ $slot == 0 && ${FAIL_SLOT0:-} == yes ]]; then exit 1; fi
         if [[ -f $LAB/slot$slot ]]; then cat "$LAB/slot$slot"; fi ;;
     vm-start) [[ $uuid == "$VM_ID" ]] || exit 1; echo running > "$LAB/power" ;;
     vm-shutdown) [[ $uuid == "$VM_ID" ]] || exit 1; echo halted > "$LAB/power" ;;
-    vbd-param-get) if [[ -f $LAB/empty ]]; then echo true; else echo false; fi ;;
+    vbd-param-get)
+        if [[ $param == vdi-uuid && $uuid == "$(cat "$LAB/slot1")" ]]; then echo "$OS_VDI"
+        elif [[ -f $LAB/empty ]]; then echo true
+        else echo false
+        fi ;;
     vbd-eject) [[ $uuid == "$(cat "$LAB/slot2")" && $(cat "$LAB/power") == halted ]] || exit 1
         : > "$LAB/empty" ;;
     vdi-import) [[ $uuid == "$BOOT_VDI" && $(stat -c %s "$(arg filename "$@")") == 8388608 ]] ;;
@@ -633,4 +706,95 @@ cmp saved-conf etc/xenopsd.conf.d/90-zealous.conf || fail 'drop-in mismatch'
 if grep -Eq '^curl|^xe (sr-|vm-|vdi-|vbd-)' log; then fail 'launcher-only touched storage or VM'; fi
 simulate --launcher-only --yes || fail 'repeated launcher installation'
 if grep -Fq 'xe-toolstack-restart' log; then fail 'unnecessary restart'; fi
+
+# Exercise the appliance path with no ISO service or template. Replace only
+# the private test copy's XVA pins, just as for the firmware fixture.
+printf 'good test bytes\n' > appliance.xva
+printf 'evil test bytes\n' > corrupt.xva
+printf 'short\n' > short.xva
+xva_size=$(stat -c %s appliance.xva)
+xva_sha=$(sha256sum appliance.xva | cut -d' ' -f1)
+sed -i -e "s/^xva_size=.*/xva_size=$xva_size/" -e "s/^xva_sha=.*/xva_sha=$xva_sha/" project/setup.sh
+cp appliance.xva 'Local copy.xva'
+ln -s appliance.xva symlink.xva
+marker="etc/zealous/vms/$VM_ID"
+reset_import() {
+    rm -f slot0 slot1 slot2 empty imported override "$record" "$marker"
+}
+no_iso() {
+    if grep -Eq 'Zeal-Operating-System|type=iso|^xe (template-|vm-install|sr-scan|sr-create)' log; then
+        fail 'XVA import touched ISO or template workflow'
+    fi
+    [[ -z $(find "$TMPDIR" -name appliance.xva -print -quit) ]] || fail 'unremoved XVA copy'
+}
+reject_xva() {
+    if simulate --import-xva "$@"; then fail "accepted invalid XVA request: $*"; fi
+    if grep -Eq '^xe (vm-import|vm-start|.*-set|.*-create)|^xe-toolstack-restart' log; then fail 'unverified import'; fi
+    no_iso
+    no_download
+}
+reset_import
+rm "$target"
+for path in short.xva corrupt.xva missing.xva symlink.xva; do reject_xva "$path" --yes; done
+reject_xva release --local-iso --yes
+reject_xva release --iso-sr "$ISO_SR" --yes
+reject_xva release --disk-gib 2 --yes
+reject_xva release --check --yes
+reject_xva release --launcher-only --yes
+XVA_ERROR=duplicate reject_xva release --yes
+ANSWER=NO reject_xva release
+if grep -q '^curl' log; then fail 'cancelled XVA download'; fi
+for why in short corrupt offline; do
+    XVA_ERROR=$why reject_xva release --yes
+    grep -Fq "$XVA_URL" log || fail 'missing pinned XVA request'
+done
+
+ANSWER=YES simulate --import-xva release --disk-sr 'Lab disks' || fail 'release import'
+no_iso
+staged
+grep -Fq "$XVA_URL" log && grep -Fq "$FIRMWARE_URL" log || fail 'missing XVA or firmware download'
+grep -Fq "xe vm-param-set uuid=$VM_ID name-label=ZealOS Appliance" log || fail 'default appliance name'
+grep -Fq "xe vm-start uuid=$VM_ID on=$HOST_ID" log || fail 'appliance did not start on chosen host'
+grep -Fq 'DVD empty' output && grep -Fq "https://192.0.2.1/#/vm/$VM_ID/console" output || fail 'missing disk boot instructions'
+[[ $(cat "$record") == "$HOST_ID - $(cat slot1) $(cat slot2) $pinned $image_sha" ]] || fail 'wrong XVA device record'
+if grep -Eq '^xe (vdi-create|vbd-create|vdi-import)' log; then fail 'duplicated imported devices'; fi
+echo halted > power
+simulate --resume "$VM_ID" || fail 'appliance resume'
+[[ $(cat power) == running ]] || fail 'resume left appliance halted'
+if grep -Eq '^curl|^xe vm-import' log; then fail 'resume repeated import'; fi
+reset_import
+
+for why in multiple existing running readonly size shared extra media; do
+    if XVA_ERROR=$why simulate --import-xva appliance.xva --yes; then fail "unsafe import: $why"; fi
+    grep -q '^xe vm-import' log || fail 'did not reach import validation'
+    if grep -Eq '^xe (vm-start|vm-param-|vbd-create|vdi-create)' log; then fail "modified unexpected import: $why"; fi
+    [[ ! -e $record && ! -e $marker ]] || fail 'incomplete import adopted'
+    no_iso
+    reset_import
+done
+XVA_ERROR=nodvd simulate --import-xva 'Local copy.xva' --name 'From archive' --disk-sr "$DISK_SR" --yes ||
+    fail 'local import with missing DVD'
+no_iso
+if grep -q '^curl' log; then fail 'unexpected network request on local import'; fi
+grep -Fq 'name-label=From archive' log || fail 'appliance name not applied'
+[[ $(grep -c '^xe vbd-create ' log) == 1 && -e empty && -e slot2 ]] || fail 'failed to add an empty DVD'
+reset_import
+if XVA_ERROR=retained simulate --import-xva appliance.xva --efi-helper --yes; then fail 'retained stale firmware override'; fi
+if grep -q '^xe vm-start' log; then fail 'started with stale override'; fi
+reset_import
+for choice in auto forced; do
+    if [[ $choice == auto ]]; then
+        FILTER=true simulate --import-xva appliance.xva --yes || fail 'XVA fallback'
+        grep -Fq 'EFI helper fallback' output || fail 'silent XVA fallback'
+    else
+        simulate --import-xva appliance.xva --efi-helper --yes || fail 'XVA forced helper'
+    fi
+    no_iso
+    no_download
+    [[ ! -s override && -s slot0 && -e empty && $(cat power) == running ]] || fail 'wrong XVA helper layout'
+    [[ $(cat "$record") == "$HOST_ID $(cat slot0) $(cat slot1) $(cat slot2)" ]] || fail 'wrong XVA helper record'
+    grep -Fq "xe vdi-import uuid=$BOOT_VDI" log || fail 'missing XVA helper import'
+    reset_import
+done
+cmp appliance.xva 'Local copy.xva' || fail 'local XVA modified'
 echo 'Setup tests passed'
