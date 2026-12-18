@@ -1,6 +1,8 @@
-# Zealous guest agent 0.1.0
+# XVA-ngelical guest agent 0.1.0
 
 This experimental x86-64 agent reports the running ZealOS version, heap capacity, free heap space and a heartbeat to the Xen host. It runs in one ZealOS terminal. You can keep using the other terminal. It requires no network card, changes no startup files and needs no additional host launcher beyond the one used to boot ZealOS.
+
+Version 0.1.0 keeps its original `zealous-agent-0.1.0.iso` filename, Zealous console messages and `zealous/` XenStore service keys. Existing monitoring scripts can use the same paths.
 
 Use a disposable, single-vCPU ZealOS HVM guest. ZealOS runs applications at kernel privilege. Verify the media first. The agent expects exclusive use of the guest's XenStore connection. Do not combine it with another XenStore client, PV driver stack, multiple agent instances, suspend or migration. This is a reporting agent. It does not provide PV storage, networking, shutdown, ballooning, freeze, or backup coordination.
 
@@ -37,7 +39,7 @@ This checks the C protocol logic and rebuilds twice, compares the output, verifi
 
 ## Run on XCP-ng 8.3
 
-1. Download [the agent ISO and SHA256SUMS](https://github.com/closure-labs/zealous/releases/tag/agent-v0.1.0) to the same directory. Check the ISO with the following command. Stop if it does not report `OK`.
+1. Download [the agent ISO and SHA256SUMS](https://github.com/closure-labs/xva-ngelical/releases/tag/agent-v0.1.0) to the same directory. Check the ISO with the following command. Stop if it does not report `OK`.
 
    ```bash
    grep '  zealous-agent-0.1.0.iso$' SHA256SUMS | sha256sum -c -

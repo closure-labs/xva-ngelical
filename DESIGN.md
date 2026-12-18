@@ -1,4 +1,4 @@
-# How Zealous boots ZealOS
+# How XVA-ngelical boots ZealOS
 
 ## What changed
 
@@ -6,20 +6,22 @@ The stock XCP-ng 8.3 VM loaded the hybrid ISO but ZealOS stopped at **No AHCI co
 
 Adding AHCI alone produced **Could not find ATAPI boot drive**. The controller was visible, but the port signatures were all 0xffffffff. XCP-ng's [OVMF build](https://github.com/xcp-ng-rpms/edk2/blob/8.3/SOURCES/disable-modules.patch) uses Xen paravirtual storage. [QEMU's AHCI implementation](https://github.com/qemu/qemu/blob/v4.2.1/hw/ide/ahci.c) updates the signature when the first device-to-host frame arrives. [ZealOS](https://github.com/Zeal-Operating-System/ZealOS/blob/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe/src/Kernel/BlkDev/DiskAHCI.ZC) checks this signature before it enables reception.
 
-Zealous supports two ways to initialize those ports. Both leave the ZealOS ISO and kernel unchanged.
+XVA-ngelical supports two ways to initialize those ports. Both leave the ZealOS ISO and kernel unchanged.
 
 - **[Per-VM firmware](FIRMWARE.md)** is the default. Setup downloads the pinned bundle if needed, verifies the archive and firmware, stages the file without replacing vendor files, and uses `xe vm-param-set uuid="$vm" platform:ovmf-override="$ovmf"` when creating the VM. The [XCP-ng 8.3 Xen loader](https://github.com/xcp-ng-rpms/xen/blob/8.3/SOURCES/xenguest.patch#L1752-L1847) looks for the filename next to its normal OVMF image. Fedora's Xen OVMF includes SATA support and initializes the emulated ports during boot. There is no extra disk or custom EFI application. XAPI still manages the VM and the launcher still maps its drives to AHCI. Treat this implementation-specific override as experimental. Leave Secure Boot disabled and do not rely on persistent UEFI boot variables or vTPM integration with this firmware.
 - **Stock firmware and helper disk** are the fallback for a filtered pool or a loader missing the expected override support. Choose this path explicitly with `--efi-helper`. These guests use a [small UEFI application](efi/prime.c) first. It checks the PCI ID and class, enables bus mastering and MMIO, then briefly enables FIS reception on the two idle ports using a UEFI-allocated buffer. It issues no disk read or write commands. It returns EFI_NOT_FOUND deliberately, so firmware tries the next boot device. A brief firmware message about skipping the first disk can be normal. This helper is tied to QEMU hardware and is unsuitable for physical machines.
 
 ## VM layout and host files
 
-Use the [installed XVA](XVA.md) or the Other install media template. Both paths use HVM, UEFI with Secure Boot off, disk before DVD (`cd`), `qemu-upstream-compat`, standard VGA with 16 MiB VRAM, one vCPU and 1 GiB fixed RAM. Setup does not add a NIC. Network, sound, suspend and live migration are outside the tested configuration.
+Use the [installed XVA](XVA.md) or the Other install media template. Both paths default to HVM, UEFI with Secure Boot off, disk before DVD (`cd`), `qemu-upstream-compat`, standard VGA with 16 MiB VRAM, one vCPU and 1 GiB fixed RAM. Setup does not add a NIC. Network, sound, suspend and live migration are outside the tested configuration.
 
 | XAPI slot | Attachment | Path |
 | --- | --- | --- |
 | 0 | Unused with per-VM firmware. Otherwise 8 MiB raw UEFI helper, read only. | Stock Xen firmware sees the helper through paravirtual storage. The launcher omits its emulated disk frontend. |
 | 1 | System VDI, 2 GiB by default, read/write | AHCI port 0, unit 0 |
 | 2 | Read-only ISO, then empty DVD | AHCI port 1, unit 0 |
+
+The repository and executable have new names. `anoint` keeps the original `zealous` paths so existing Xenopsd configurations, VM registrations and firmware references continue to work. Leave these files in place when upgrading.
 
 - `/usr/local/sbin/zealous-qemu-wrapper` runs before the vendor wrapper. The original `/usr/lib64/xen/bin/qemu-wrapper` remains intact.
 - `/etc/xenopsd.conf.d/90-zealous.conf` selects this wrapper on the local host. Setup refuses an existing different wrapper. Do not stack drop-ins.
@@ -82,7 +84,7 @@ Host upgrades can change Xenopsd arguments or remove custom files. Back up the V
 
 For one guest, halt it and move its UUID marker out of the `vms` directory. That guest will lose AHCI on its next start. Restoring the marker re-enables the mapping. This does not change the VDIs.
 
-To disable the host-wide launcher for **all** Zealous guests, halt them, check for active management tasks and move the matching drop-in out of the configuration directory. Run this from a separate management shell during a maintenance window.
+To disable the host-wide launcher for **all** XVA-ngelical guests, halt them, check for active management tasks and move the matching drop-in out of the configuration directory. Run this from a separate management shell during a maintenance window.
 
 ```bash
 mv /etc/xenopsd.conf.d/90-zealous.conf /etc/zealous/90-zealous.conf.disabled
@@ -103,7 +105,7 @@ python3 tools/standalone.py
 bash tests/run.sh
 ```
 
-When deliberately replacing the tested image, review the build, regenerate the base64 file with `bzip2 -c efi/helper.img | base64 > efi/helper.img.bz2.b64`, update the expected digest in setup.sh, regenerate zealous.sh and retest. The setup process verifies the bundled image locally. For the ZealOS ISO it checks the byte count and SHA-256 in [upstream release metadata](https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest). Those values come from the same source as the ISO.
+When deliberately replacing the tested image, review the build, regenerate the base64 file with `bzip2 -c efi/helper.img | base64 > efi/helper.img.bz2.b64`, update the expected digest in `setup.sh`, regenerate `anoint` and retest. The setup process verifies the bundled image locally. For the ZealOS ISO it checks the byte count and SHA-256 in [upstream release metadata](https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest). Those values come from the same source as the ISO.
 
 ### What was tested
 

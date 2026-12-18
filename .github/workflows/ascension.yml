@@ -1,4 +1,4 @@
-name: Build and publish ZealOS XVA
+name: Ascension
 on:
   schedule:
     - cron: '23 7 * * *'
@@ -13,11 +13,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: zealous-xva
+  group: xva-ngelical-ascension
   cancel-in-progress: false
 
 jobs:
-  plan:
+  genesis:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -33,10 +33,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
-          ZEALOUS_RELEASE_JSON: ${{ runner.temp }}/zealos.json
+          XVA_NGELICAL_RELEASE_JSON: ${{ runner.temp }}/zealos.json
         run: |
           set -euo pipefail
-          gh api repos/Zeal-Operating-System/ZealOS/releases/latest > "$ZEALOUS_RELEASE_JSON"
+          gh api repos/Zeal-Operating-System/ZealOS/releases/latest > "$XVA_NGELICAL_RELEASE_JSON"
           digest=$(python3 tools/appliance.py digest)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Upstream ISO SHA-256: $digest" >> "$GITHUB_STEP_SUMMARY"
@@ -55,9 +55,9 @@ jobs:
           echo "build=true" >> "$GITHUB_OUTPUT"
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
 
-  build:
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
+  transfiguration:
+    needs: genesis
+    if: needs.genesis.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -68,11 +68,11 @@ jobs:
           persist-credentials: false
       - name: Lock the source to the planned ISO
         env:
-          ZEALOUS_RELEASE_JSON: ${{ runner.temp }}/zealos.json
+          XVA_NGELICAL_RELEASE_JSON: ${{ runner.temp }}/zealos.json
           GH_TOKEN: ${{ github.token }}
-          EXPECTED: ${{ needs.plan.outputs.digest }}
+          EXPECTED: ${{ needs.genesis.outputs.digest }}
         run: |
-          gh api repos/Zeal-Operating-System/ZealOS/releases/latest > "$ZEALOUS_RELEASE_JSON"
+          gh api repos/Zeal-Operating-System/ZealOS/releases/latest > "$XVA_NGELICAL_RELEASE_JSON"
           test "$(python3 tools/appliance.py digest)" = "$EXPECTED"
       - name: Install QEMU and checksum-pinned Packer
         run: |
@@ -86,18 +86,28 @@ jobs:
           echo "$RUNNER_TEMP/packer-bin" >> "$GITHUB_PATH"
       - name: Check image tools and template
         run: |
+          python3 tests/gospel.py
+          bash tests/ordain.sh
+          bash tests/quickstart.sh
           python3 tests/appliance.py
           python3 tests/publication.py
           python3 tests/xva.py
-          packer fmt -check zealos.pkr.hcl
-          packer validate zealos.pkr.hcl
+          packer fmt -check temple.pkr.hcl
+          packer validate temple.pkr.hcl
+      - name: Smoke-test the optional build container on manual test runs
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish
+        run: |
+          docker build --file Dockerfile.sanctuary --tag xva-ngelical:local .
+          docker run --rm xva-ngelical:local --help
       - name: Install from ISO, restore the XVA and boot with an empty DVD
         timeout-minutes: 25
         env:
-          ZEALOUS_RELEASE_JSON: ${{ runner.temp }}/zealos.json
+          XVA_NGELICAL_RELEASE_JSON: ${{ runner.temp }}/zealos.json
         run: |
-          packer build -color=false zealos.pkr.hcl
-          cd zealous-build/dist
+          packer build -color=false -var 'excommunicate=true' temple.pkr.hcl
+          test ! -e xva-ngelical-build/system.img
+          test ! -e xva-ngelical-build/installer.iso
+          cd xva-ngelical-build/dist
           sha256sum -c SHA256SUMS
           cat BUILD.json
       - name: Retain guest test evidence
@@ -105,24 +115,24 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: boot-evidence
-          path: zealous-build/evidence/*.png
+          path: xva-ngelical-build/evidence/*.png
           retention-days: 14
           if-no-files-found: ignore
       - name: Transfer only the verified release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validated-xva
-          path: zealous-build/dist/
+          path: xva-ngelical-build/dist/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
 
-  release:
-    needs: [plan, build]
+  rapture:
+    needs: [genesis, transfiguration]
     if: >-
-      github.repository == 'closure-labs/zealous' &&
+      github.repository == 'closure-labs/xva-ngelical' &&
       github.ref == 'refs/heads/main' &&
-      needs.plan.outputs.publish == 'true'
+      needs.genesis.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -139,5 +149,5 @@ jobs:
       - name: Recheck digests and publish the verified draft
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED: ${{ needs.plan.outputs.digest }}
+          EXPECTED: ${{ needs.genesis.outputs.digest }}
         run: python3 tools/publish-xva.py --directory release --iso-sha256 "$EXPECTED"

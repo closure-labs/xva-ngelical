@@ -1,22 +1,32 @@
 # Build and publish a ZealOS XVA
 
-[Run the workflow](https://github.com/closure-labs/zealous/actions/workflows/zealos-xva.yml) · [Releases](https://github.com/closure-labs/zealous/releases) · [Import a validated build](README.md#latest-automated-xva)
+[Run the workflow](https://github.com/closure-labs/xva-ngelical/actions/workflows/ascension.yml) · [Releases](https://github.com/closure-labs/xva-ngelical/releases) · [Import a validated build](README.md#latest-automated-xva)
 
-The [workflow](.github/workflows/zealos-xva.yml) checks the official [ZealOS UEFI ISO](https://github.com/Zeal-Operating-System/ZealOS/releases/latest) daily at **07:23 UTC**. It uses the ISO's full SHA-256 as the release identity because the upstream `latest` tag moves. Each new digest gets one release. Checks for an already published digest finish without building. A failed check leaves earlier releases untouched.
+The [Ascension workflow](.github/workflows/ascension.yml) checks the official [ZealOS UEFI ISO](https://github.com/Zeal-Operating-System/ZealOS/releases/latest) daily at **07:23 UTC**. It uses the ISO's full SHA-256 as the release identity because the upstream `latest` tag moves. Each new digest gets one release. A failed check leaves earlier releases untouched.
+
+| Job | What it does |
+| --- | --- |
+| `genesis` | Identifies the upstream ISO. In publishing mode, skips the rest of the workflow if this digest already has a release. |
+| `transfiguration` | Runs Packer to install the ISO, package the XVA and boot the reconstructed disk. Keeps console screenshots in **boot-evidence** and successful build files in **validated-xva** for 14 days. |
+| `rapture` | Rechecks the release files and current upstream digest, verifies the uploaded draft, then publishes it. Runs only on this repository's `main` branch after a successful build with publishing enabled. |
 
 ## Run it manually
 
-In **Actions → Build and publish ZealOS XVA → Run workflow**, choose `main`. Clear **Publish** to build and test without changing any release. Leave it checked to publish a new digest. From a workstation signed into GitHub CLI, the equivalent commands are
+In **Actions → Ascension → Run workflow**, choose `main`. Clear **Publish** to build and test without changing any release. Leave it checked to publish a new digest.
+
+From a workstation signed into GitHub CLI, run a test build with
 
 ```bash
-gh workflow run zealos-xva.yml --repo closure-labs/zealous --ref main -f publish=false
+gh workflow run ascension.yml --repo closure-labs/xva-ngelical --ref main -f publish=false
 ```
+
+To publish if the ISO is new and validation succeeds, run
 
 ```bash
-gh workflow run zealos-xva.yml --repo closure-labs/zealous --ref main -f publish=true
+gh workflow run ascension.yml --repo closure-labs/xva-ngelical --ref main -f publish=true
 ```
 
-The build job retains **boot-evidence** screenshots and a successful **validated-xva** bundle for 14 days. The release job runs on a separate runner and requires the repository's `main` branch, a successful build and publishing enabled. It uses GitHub's temporary token with `contents: write` scoped to that job. No personal token, SSH key, self-hosted runner or pool credentials are needed. Repository or organization policy must allow Actions and release creation.
+Only `rapture` receives a temporary GitHub token with `contents: write`. It runs on a separate GitHub-hosted runner. No personal token, SSH key, self-hosted runner or pool credentials are needed. Repository or organization policy must allow Actions and release creation.
 
 ## Run Packer locally
 
@@ -27,16 +37,42 @@ Install [Packer](https://developer.hashicorp.com/packer/install) and the followi
 ```bash
 sudo apt-get update
 sudo apt-get install --no-install-recommends python3 curl qemu-system-x86 qemu-utils ovmf libxxhash0
-packer validate zealos.pkr.hcl
-packer build zealos.pkr.hcl
-(cd zealous-build/dist && sha256sum -c SHA256SUMS)
+packer validate temple.pkr.hcl
+packer build temple.pkr.hcl
+(cd xva-ngelical-build/dist && sha256sum -c SHA256SUMS)
 ```
 
-The [Packer template](zealos.pkr.hcl) uses the built-in null builder, [shell-local](https://developer.hashicorp.com/packer/docs/post-processors/shell-local) and [artifice](https://developer.hashicorp.com/packer/docs/post-processors/artifice). No external Packer plugins are needed. The guest starts without a NIC or SSH server. The Vates XenServer ISO builder [waits for a guest IP before provisioning](https://github.com/vatesfr/packer-plugin-xenserver/blob/v0.12.0/builder/xenserver/iso/builder.go#L307-L329). QEMU gives the installer fixed SATA ports, and the XVA generator writes a portable XAPI profile without host inventory. Deployment still uses `xe`.
+The [Packer template](temple.pkr.hcl) uses the built-in null builder, [shell-local](https://developer.hashicorp.com/packer/docs/post-processors/shell-local) and [artifice](https://developer.hashicorp.com/packer/docs/post-processors/artifice). No external Packer plugins are needed. The guest starts without a NIC or SSH server. The Vates XenServer ISO builder [waits for a guest IP before provisioning](https://github.com/vatesfr/packer-plugin-xenserver/blob/v0.12.0/builder/xenserver/iso/builder.go#L307-L329). QEMU gives the installer fixed SATA ports, and the XVA generator writes a portable XAPI profile without host inventory. Deployment still uses `xe`.
 
 The build uses QEMU software emulation and plain UEFI firmware. A custom `ZEALOUS_OVMF_DIR` may point to a directory containing `OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd`. These files serve the build VM only. The XCP-ng [Xen firmware and launcher](FIRMWARE.md) are prepared separately at deployment.
 
-An existing `zealous-build/` stops a new build. Inspect it or move it aside before retrying. Local builds never publish. For offline regression tests, run `bash tests/run.sh` in the checkout.
+An existing `xva-ngelical-build/` stops a new build. Inspect it or move it aside before retrying. Local builds never publish. For offline regression tests, run `bash tests/run.sh` in the checkout.
+
+## Build options
+
+With the dependencies above installed, run this in a fresh checkout to build, verify and remove the raw staging files.
+
+```bash
+./anoint --build --gospel latest --excommunicate
+```
+
+- **Source selection.** `--gospel` accepts a published tag, a full lowercase 40-character commit SHA, or a branch such as `master`. A matching published release tag takes priority over a branch. A branch resolves to its commit at build time. Only a single stable release advertising that revision is accepted. Upstream may replace older ISOs. A missing or ambiguous match stops the run. Omitting this option selects the latest release. The pipeline uses the official prebuilt ISO.
+- **Experimental sources.** `--heresy` accepts local changes in a Git checkout for a workstation build. Source archives without Git metadata cannot be checked for local edits. The option keeps SHA-256 and disk-boot checks enabled. It is unavailable in Actions and on the host deployment path. Local builds stay local.
+- **Cleanup.** `--excommunicate` sets the Packer variable `excommunicate=true`. After validation it removes only the verified staging files `installer.iso` and `system.img`. For a completed build that kept them, run `./smite --cache`. Both paths preserve `dist/`, screenshots and the installation record. Temporary QCOW2 overlays and reconstructed disks already live in disposable directories. No VHD files are created or swept up. Move the previous build directory aside before starting another build.
+
+## Container build
+
+[Dockerfile.sanctuary](Dockerfile.sanctuary) provides an optional x86-64 Ubuntu 24.04 build environment. Run on an x86-64 Linux workstation with Docker. The image contains the build tools and source from the build context. Use a clean checkout. The guest needs no network or host mounts. The build process uses outbound HTTPS for downloads.
+
+```bash
+docker build -f Dockerfile.sanctuary -t xva-ngelical:local .
+container=$(docker create xva-ngelical:local)
+docker start -a "$container" &&
+  docker cp "$container:/home/ubuntu/monastery/xva-ngelical-build" ./sanctuary-build &&
+  (cd sanctuary-build/dist && sha256sum -c SHA256SUMS)
+```
+
+Use a fresh destination. The default container command enables cleanup after validation. Once you have checked the copied output, `docker rm "$container"` removes that stopped container. Manual test runs of Ascension build the image and check the CLI before running the native Packer installation on the runner.
 
 ## What must pass
 
@@ -50,11 +86,11 @@ CI validates the actual disk in QEMU. It cannot verify an individual pool's firm
 
 ## Verify a published build
 
-From a checkout, download all four release files into a fresh directory. Set `tag` to the exact automated tag shown on [Releases](https://github.com/closure-labs/zealous/releases). Using `gh release download` without the tag can select an unrelated component.
+From a checkout, download all four release files into a fresh directory. Set `tag` to the exact automated tag shown on [Releases](https://github.com/closure-labs/xva-ngelical/releases). Using `gh release download` without the tag can select an unrelated component.
 
 ```bash
 mkdir verify-xva
-gh release download "${tag:?set tag first}" --repo closure-labs/zealous --dir verify-xva
+gh release download "${tag:?set tag first}" --repo closure-labs/xva-ngelical --dir verify-xva
 (cd verify-xva && sha256sum -c SHA256SUMS)
 version=$(python3 -c 'import json; print(json.load(open("verify-xva/BUILD.json"))["version"])')
 disk_sha=$(python3 -c 'import json; print(json.load(open("verify-xva/BUILD.json"))["disk_sha256"])')
@@ -67,7 +103,7 @@ The release includes the XVA, `BUILD.json`, `SHA256SUMS` and `NOTICES.txt`. Keep
 
 ## Troubleshooting
 
-- **No release appeared.** Check the plan job summary. A published digest is skipped, and a manual test run only uploads workflow artifacts. GitHub can delay scheduled runs.
-- **Installer or boot timeout.** Check the last screenshot in **boot-evidence** or `zealous-build/evidence/`. A changed prompt, resolution, disk layout or splash can require an update to the console driver. Re-run with publishing disabled and verify the evidence.
+- **No release appeared.** Check the `genesis` job summary. A published digest is skipped, and a manual test run only uploads workflow artifacts. GitHub can delay scheduled runs.
+- **Installer or boot timeout.** Check the last screenshot in **boot-evidence** or `xva-ngelical-build/evidence/`. A changed prompt, resolution, disk layout or splash can require an update to the console driver. Re-run with publishing disabled and verify the evidence.
 - **Source changed.** A rolling update during the build stops publication. Start a new run for the new digest.
-- **Draft conflict.** Retry only the failed release job in the same run after checking the draft and hashes. An incomplete or unrelated draft needs maintainer review. Published assets remain untouched.
+- **Draft conflict.** Retry only the failed `rapture` job in the same run after checking the draft and hashes. An incomplete or unrelated draft needs maintainer review. Published assets remain untouched.
