@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the pinned ZealOS release or test a raw disk on an isolated QEMU.
+"""Install the selected ZealOS release or test a raw disk in isolated QEMU.
 
 Uses only Python's standard library, qemu-system-x86_64, qemu-img and plain
 UEFI firmware. Run on a build machine. No KVM, network or host mounts needed.
@@ -20,8 +20,6 @@ import time
 import zlib
 
 SIZE = 2 * 1024**3
-VERSION = '2.03.122'
-ISO_HASH = 'b6d2d5f3e553312acde220b926e3e641464c60cfad1add71568c5583537b3ef6'
 MOTTOS = ('Divine Intellect Inside', 'Modern Innovation', 'Programming Enlightenment',
           'LoseThos Resurrected', 'Unrestricted Potential', 'Ring-0 64-Bit Operating System',
           'Simplicity Perfected')
@@ -310,10 +308,10 @@ def main():
         action = actions.add_parser(mode)
         action.add_argument('--disk', type=Path, required=True)
         action.add_argument('--evidence', type=Path, required=True)
-        action.add_argument('--version', default=VERSION, help='expected ZealOS desktop version')
+        action.add_argument('--version', required=True, help='expected ZealOS desktop version')
         if mode == 'install':
             action.add_argument('--iso', type=Path, required=True)
-            action.add_argument('--iso-sha256', default=ISO_HASH, help='trusted installer digest')
+            action.add_argument('--iso-sha256', required=True, help='trusted installer digest')
     args = parser.parse_args()
     installing = args.mode == 'install'
     if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){2}', args.version):
@@ -322,7 +320,7 @@ def main():
         if args.disk.exists() or args.disk.is_symlink():
             parser.error('the output disk must not already exist')
         if not args.iso.is_file() or digest(args.iso) != args.iso_sha256.lower():
-            parser.error('expected the pinned ZealOS UEFI ISO')
+            parser.error('missing ZealOS UEFI ISO or SHA-256 mismatch')
     elif not args.disk.is_file() or args.disk.stat().st_size != SIZE:
         parser.error('expected a 2 GiB raw test disk')
     args.evidence.mkdir(parents=True, exist_ok=True)

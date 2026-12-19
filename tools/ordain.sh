@@ -14,7 +14,11 @@ while (( $# )); do
         --heresy) dirty=yes ;;
         --excommunicate) clean=true ;;
         -h|--help)
-            echo 'Usage: ./anoint --build [--gospel REF] [--heresy] [--excommunicate]'
+            echo 'Ascension | Build and test a ZealOS appliance on a Linux workstation'
+            echo './anoint --build [--gospel REF] [--heresy] [--excommunicate]'
+            echo 'The latest official ISO is the default. Use --gospel for a published ref.'
+            echo '--heresy permits local edits. All verification still runs.'
+            echo '--excommunicate removes the staged ISO and raw disk after validation.'
             exit 0 ;;
         *) fail "Unexpected build option $1. See ./anoint --help." ;;
     esac
@@ -23,7 +27,7 @@ done
 [[ ! -f /etc/xensource-inventory ]] || fail 'Run Packer on a workstation outside dom0.'
 if [[ $dirty == yes ]]; then
     [[ -z ${GITHUB_ACTIONS:-} ]] || fail '--heresy is for local builds only.'
-    preach 'Using experimental local sources. ISO, disk and boot verification remain enabled.'
+    preach 'Heresy permitted. ISO, disk and boot verification remain enabled.'
 elif [[ -e .git ]]; then
     changes=$(git status --porcelain --untracked-files=normal)
     [[ -z $changes ]] || fail 'Working tree changed. Commit your work or opt in with --heresy.'
@@ -38,6 +42,9 @@ if [[ -n $gospel ]]; then
     python3 efi/gospel.py "$gospel" > "$pin"
     export XVA_NGELICAL_RELEASE_JSON="$pin"
 fi
+preach "Ascension | Validating the Packer temple for ZealOS (${gospel:-latest})"
 packer validate -var "excommunicate=$clean" temple.pkr.hcl
+preach 'Transfiguration | Installing ZealOS, packaging the XVA and testing disk boot'
 packer build -var "excommunicate=$clean" temple.pkr.hcl
 (cd xva-ngelical-build/dist && sha256sum -c SHA256SUMS)
+preach 'Amen. Your verified appliance is in xva-ngelical-build/dist/'

@@ -65,7 +65,9 @@ def publish(directory, iso):
     title = f"ZealOS {build['version']} for XCP-ng 8.3 ({iso[:12]})"
     notes = f"""[Deploy this XVA]({WEB}#latest-automated-xva) · [XVA guide]({WEB}/blob/main/XVA.md) · [Build run]({WEB}/actions/runs/{run})
 
-Run `./anoint --xva latest` on the target host to import the newest validated build, or see the guide for a fixed release. The VM requires the XVA-ngelical AHCI launcher and Xen OVMF firmware or the EFI helper fallback. The first launcher installation runs `xe-toolstack-restart`, briefly interrupting management access.
+**Ascension complete.** On the target host, run `./anoint` for the latest validated XVA (also `./anoint --xva latest`). To choose this exact build, use `./anoint --gospel {tag}`.
+
+The VM needs the AHCI launcher and Xen OVMF or the EFI helper fallback. The first launcher installation runs `xe-toolstack-restart`, briefly interrupting management access.
 
 The build job tested disk boot locally in QEMU/Q35 with the DVD empty. Verify boot in XO after importing on XCP-ng.
 

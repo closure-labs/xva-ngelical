@@ -72,7 +72,7 @@ class PublicationTests(unittest.TestCase):
             title, flag, notes = args[-3:]
             self.assertEqual(flag, '--notes')
             self.assertEqual(pub.REPO, 'closure-labs/xva-ngelical')
-            for text in (pub.WEB + '#latest-automated-xva', './anoint --xva latest', 'XVA.md',
+            for text in (pub.WEB + '#latest-automated-xva', './anoint --xva latest', f'./anoint --gospel {TAG}', 'XVA.md',
                          'QEMU/Q35', 'xe-toolstack-restart', ISO):
                 self.assertIn(text, notes)
             self.writes.append('create')

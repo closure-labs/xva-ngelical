@@ -23,7 +23,6 @@ from xml.etree import ElementTree as ET
 GIB = 1 << 30
 NULL = 'OpaqueRef:NULL'
 FIRMWARE = 'zealous-xen-20261117-3.fc45.fd'
-VERSION = '2.03.122'
 VM, SYSTEM, DVD, DISK, SR = (f'Ref:{i}' for i in range(1, 6))
 EPOCH = object()
 
@@ -69,7 +68,7 @@ def record(release, kind, ref, **fields):
     return {'class': kind, 'id': ref, 'snapshot': snapshot}
 
 
-def metadata(release=VERSION):
+def metadata(release):
     if not re.fullmatch(r'(?:0|[1-9][0-9]{0,3})\.[0-9]{2}\.(?:0|[1-9][0-9]{0,9})', release):
         raise ValueError('expected a ZealOS version such as 2.03.122')
     version = dict(hostname='localhost', date='19700101T00:00:00Z',
@@ -240,7 +239,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--raw', type=Path, help='clean 2 GiB raw guest disk')
     source.add_argument('--verify', type=Path, help='check a built native XVA')
-    parser.add_argument('--version', default=VERSION, help=f'ZealOS version (default {VERSION})')
+    parser.add_argument('--version', required=True, help='ZealOS version from the selected build')
     parser.add_argument('--restore-to', type=Path, help='new raw disk path, only with --verify')
     parser.add_argument('--disk-sha256', required=True, help='expected SHA-256 of the raw disk')
     parser.add_argument('--output', type=Path, help='new .xva path when packaging a raw disk')

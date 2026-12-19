@@ -20,11 +20,12 @@ mkdir -p "$MOUNT"
 printf "INSTALLATION_UUID='%s'\nPRODUCT_VERSION='8.3.0'\n" "$HOST_ID" > etc/xensource-inventory
 printf 'ZealOS ISO test bytes\n' > asset
 digest=$(sha256sum asset | cut -d' ' -f1)
-cat > release <<JSON
+cat > iso.json <<JSON
 {"tag_name":"latest","name":"Pre-Built ISOs [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]","draft":false,"prerelease":false,"assets":[
 {"name":"ZealOS-PublicDomain-BIOS-fixture.iso"},
 {"name":"$ISO","browser_download_url":"https://github.com/Zeal-Operating-System/ZealOS/releases/download/latest/$ISO","size":$(wc -c < asset),"digest":"sha256:$digest"}]}
 JSON
+{ printf '['; sed 's/latest/previous/g' iso.json; printf ']'; } > iso-history.json
 
 # Emulate the packaged XCP-ng loader's two embedded strings. Keep stock
 # firmware separate from the freshly extracted, pinned test image.
@@ -37,10 +38,16 @@ chmod 0755 "$loader" "$edk"
 pinned=zealous-xen-20261117-3.fc45.fd
 target=$edk/$pinned
 export FIRMWARE_URL=https://github.com/closure-labs/xva-ngelical/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz
-export XVA_URL=https://github.com/closure-labs/xva-ngelical/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva
-export XVA_API='https://api.github.com/repos/closure-labs/xva-ngelical/releases?per_page=100'
+repo_api=https://api.github.com/repos/closure-labs/xva-ngelical/releases
+downloads=https://github.com/closure-labs/xva-ngelical/releases/download
+export XVA_API="$repo_api?per_page=100"
 auto_tag=xva-auto-$(printf '%064d' 42)
-export AUTO_URL=https://github.com/closure-labs/xva-ngelical/releases/download/$auto_tag/zealos-2.03.125-xcp-ng-8.3.xva
+past_tag=xva-auto-$(printf '%064d' 41)
+legacy_tag=zealos-2.03.123-xva1
+export AUTO_URL=$downloads/$auto_tag/zealos-2.03.125-xcp-ng-8.3.xva
+export PAST_URL=$downloads/$past_tag/zealos-2.03.124-xcp-ng-8.3.xva
+export LEGACY_URL=$downloads/$legacy_tag/zealos-2.03.123-xcp-ng-8.3.xva
+export PAST_API=$repo_api/tags/$past_tag LEGACY_API=$repo_api/tags/$legacy_tag
 printf 'Verified fixture\n' > "$pinned"
 truncate -s 4194304 "$pinned"
 tar -czf bundle -C "$LAB" "$pinned"
@@ -56,12 +63,18 @@ src=
 while (( $# )); do
     case $1 in
         -o|--output) shift; dest=$1 ;;
-        https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest) src=release ;;
+        https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest) src=iso.json ;;
+        'https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases?per_page=100&page=1') src=iso-history.json ;;
         https://github.com/Zeal-Operating-System/ZealOS/releases/download/latest/"$ISO") src=asset ;;
         "$XVA_API")
             [[ ${XVA_ERROR:-} != api ]] || exit 22
             src=releases.json ;;
-        "$XVA_URL"|"$AUTO_URL")
+        "$PAST_API")
+            [[ ${XVA_ERROR:-} != api ]] || exit 22
+            src=past.json ;;
+        "$LEGACY_API") src=legacy.json ;;
+        "$PAST_URL"|"$LEGACY_URL") src=past.xva ;;
+        "$AUTO_URL")
             case ${XVA_ERROR:-} in
                 offline) exit 22 ;;
                 corrupt) src=corrupt.xva ;;
@@ -173,7 +186,7 @@ case $1 in
     vm-import)
         path=$(arg filename "$@")
         [[ $path == "$TMPDIR/"*/appliance.xva && ! -L $path && $(arg sr-uuid "$@") == "$DISK_SR" ]] || exit 1
-        cmp "$LAB/appliance.xva" "$path" || exit 1
+        cmp "$LAB/${EXPECT_XVA:-appliance.xva}" "$path" || exit 1
         echo halted > "$LAB/power"
         : > "$LAB/imported"
         echo zealous-xen-20261117-3.fc45.fd > "$LAB/override"
@@ -325,7 +338,7 @@ simulate() {
     bash "$LAB/project/setup.sh" "$@" <<< "${ANSWER:-}" > "$LAB/output" 2>&1
 }
 no_changes() {
-    if grep -Eq '^xe (vm-install|vm-start|.*-create|.*-set|sr-scan|vdi-import)|^xe-toolstack-restart' log; then
+    if grep -Eq '^xe (vm-install|vm-import|vm-start|.*-create|.*-set|sr-scan|vdi-import)|^xe-toolstack-restart' log; then
         fail 'unexpected host or VM write'
     fi
     [[ ! -e $MOUNT/$ISO && ! -e etc/zealous ]] || fail 'unexpected storage or launcher changes'
@@ -357,6 +370,78 @@ sed -e "s|/etc/|$LAB/etc/|g" -e "s|/usr/local/|$LAB/usr/local/|g" \
     -e "s|/var/opt/|$LAB/var/opt/|g" \
     -e 's/\$EUID/0/g' "$root/${1:-setup.sh}" > project/setup.sh
 
+# Supply different bytes for latest and historical appliances. Only the API
+# fixtures supply the expected file sizes and digests, just as on the host.
+printf 'good test bytes\n' > appliance.xva
+printf 'past test bytes\n' > past.xva
+printf 'evil test bytes\n' > corrupt.xva
+printf 'short\n' > short.xva
+xva_size=$(stat -c %s appliance.xva)
+xva_sha=$(sha256sum appliance.xva | cut -d' ' -f1)
+past_sha=$(sha256sum past.xva | cut -d' ' -f1)
+cp appliance.xva 'Local copy.xva'
+ln -s appliance.xva symlink.xva
+mkdir bad bad-tag
+python3 - <<'PY'
+import hashlib, json, os
+from pathlib import Path
+
+def save(path, rows):
+    with open(path, "w") as out:
+        json.dump(rows, out)
+
+def release(url, day, filename):
+    tag, name = url.split("/")[-2:]
+    contents = Path(filename).read_bytes()
+    asset = dict(name=name, browser_download_url=url, size=len(contents),
+                 digest="sha256:" + hashlib.sha256(contents).hexdigest(), state="uploaded")
+    return dict(draft=False, prerelease=False, published_at=day + "T00:00:00Z",
+                tag_name=tag, assets=[asset, {"name": "NOTICES.txt"}])
+
+url = os.environ["AUTO_URL"]
+tag, name = url.split("/")[-2:]
+build = release(url, "2026-01-02", "appliance.xva")
+old = release(os.environ["PAST_URL"], "2026-01-01", "past.xva")
+legacy = release(os.environ["LEGACY_URL"], "2025-12-31", "past.xva")
+old_tag = old["tag_name"]
+asset = build["assets"][0]
+later = dict(build, published_at="2026-01-03T00:00:00Z")
+skip = [dict(legacy, published_at=later["published_at"]),
+        dict(later, tag_name="agent-v0.1.0"), dict(later, tag_name="firmware-test"),
+        dict(later, tag_name=tag[:-1]), dict(later, tag_name=tag + "\n"),
+        dict(later, tag_name="xva-auto-" + "F" * 64),
+        dict(later, draft=True), dict(later, prerelease=True)]
+save("valid.json", [old, build] + skip)
+save("past.json", old)
+save("legacy.json", legacy)
+save("bad-tag/wrong", build)
+save("bad-tag/list", [old])
+save("bad-tag/draft", dict(old, draft=True))
+save("bad-tag/prerelease", dict(old, prerelease=True))
+save("bad-tag/flags", dict(old, prerelease="false"))
+save("bad-tag/asset-url", dict(old, assets=[asset]))
+save("bad-tag/digest", dict(old, assets=[dict(old["assets"][0], digest=None)]))
+save("bad-tag/size", dict(old, assets=[dict(old["assets"][0], size=True)]))
+save("bad-tag/multiple", dict(old, assets=old["assets"] * 2))
+save("bad/no-build", skip)
+save("bad/tie", [build, dict(old, published_at=build["published_at"])])
+save("bad/date", [old, dict(build, published_at=None)])
+save("bad/flags", [old, dict(build, draft="false")])
+save("bad/no-xva", [old, dict(build, assets=[])])
+save("bad/multiple", [old, dict(build, assets=[asset, {"name":"other.XVA"}])])
+for i, change in enumerate([
+    dict(name="other.xva", browser_download_url=url.replace(name, "other.xva")),
+    dict(browser_download_url=url.replace(tag, old_tag)),
+    dict(browser_download_url=url.replace("github.com", "example.com")),
+    dict(browser_download_url=url + "?redirect"), dict(state="starter"),
+    dict(digest=None), dict(digest="sha256:" + "x"*64),
+    dict(size=0), dict(size=2**30), dict(size=True), dict(size="16"), dict(size=16.0),
+]):
+    save("bad/asset%d" % i, [old, dict(build, assets=[dict(asset, **change)])])
+PY
+printf '{' > bad/json
+cp valid.json releases.json
+
 # Validate size input before any storage changes, including malicious arithmetic.
 for bad in 0 -2 2041 1000000000000000000 2.5 02 4GiB '1+1' '1;exit'; do
     if simulate --yes --disk-gib "$bad"; then fail "invalid size accepted: $bad"; fi
@@ -383,6 +468,12 @@ if simulate --launcher-only --commandments 2 --amen; then fail 'CPU change on la
 if simulate --heresy --xva latest --amen; then fail 'disabled verification on dom0'; fi
 grep -Fq 'verification is mandatory' output || fail 'missing mandatory verification explanation'
 if simulate --check --launcher-only; then fail 'conflicting modes'; fi
+if simulate --check --check; then fail 'duplicate preflight'; fi
+if simulate --check --iso --gospel "$past_tag"; then fail 'accepted an XVA tag for ISO'; fi
+if simulate --check --gospel "$past_tag" --covenant 4G; then fail 'accepted XVA disk resize'; fi
+if simulate --check --xva latest --iso; then fail 'combined XVA and ISO'; fi
+if simulate --check --gospel "${past_tag}0"; then fail 'accepted malformed XVA tag'; fi
+if grep -q '^curl' log; then fail 'interpreted malformed XVA tag as an upstream ISO'; fi
 no_changes
 # A pre-staged firmware file must be a simple basename. Reject symlinks,
 # directories, zero-length files, a missing filter setting and XAPI errors.
@@ -457,10 +548,15 @@ grep -Fxq "firmware_archive_sha=$bundle_sha" project/setup.sh || fail 'archive f
 simulate --check --ovmf-override "$pinned" || fail 'pinned firmware preflight'
 if grep -Fq 'Warning: Custom firmware' output; then fail 'misidentified pinned firmware'; fi
 no_staging
-simulate --check --gospel latest || fail 'pinned ISO preflight'
+simulate --iso --check --gospel latest || fail 'latest ISO preflight'
 grep -Fq 'ZealOS release latest at aaaaaaaaaa' output || fail 'missing gospel revision'
 no_staging
-if simulate --gospel latest --xva latest; then fail 'accepted a source pin on XVA'; fi
+simulate --gospel previous --check || fail 'upstream tag should select an ISO'
+grep -Fq 'ZealOS release previous at aaaaaaaaaa' output || fail 'wrong ISO release'
+grep -Fq '/releases/download/previous/' output || fail 'missing historical ISO URL'
+if grep -qF "$XVA_API" log; then fail 'upstream pin consulted XVA metadata'; fi
+no_staging
+if simulate --gospel previous --xva latest --amen; then fail 'accepted an ISO pin on XVA'; fi
 if simulate --gospel bad?ref --check; then fail 'invalid ref'; fi
 if simulate --gospel latest --gospel main --check; then fail 'duplicate --gospel'; fi
 no_staging
@@ -538,10 +634,10 @@ no_changes
 simulate --check --covenant 2040GiB --tithe 16G --commandments 8 || fail 'VM resource preflight'
 grep -Fq 'System VDI: 2040 GiB' output && grep -Fq '8 vCPU(s), 16GiB' output || fail 'missing resource preview'
 no_changes
-if ANSWER=$'\nNO' simulate; then fail 'cancel after default'; fi
+if ANSWER=$'\nNO' simulate --iso; then fail 'cancel after default'; fi
 grep -Fq 'System VDI: 2 GiB' output || fail 'empty input did not accept default'
 no_staging
-if ANSWER=$'0\nabc\n1\nNO' simulate; then fail 'cancel after retry'; fi
+if ANSWER=$'0\nabc\n1\nNO' simulate --iso; then fail 'cancel after retry'; fi
 grep -Fq 'System VDI: 1 GiB' output || fail 'size retry'
 no_staging
 if ANSWER=NO simulate --launcher-only; then fail 'unconfirmed launcher'; fi
@@ -552,7 +648,7 @@ no_changes
 DEFAULT_DISK='<not in database>' simulate --check || fail 'unset default disk SR'
 grep -Fq "Lab disks ($DISK_SR)" output || fail 'attached shared disk SR fallback'
 no_changes
-simulate --check || fail 'preflight'
+simulate --check --iso || fail 'ISO preflight'
 no_changes
 simulate --check --iso-sr 'Training ISOs' --disk-sr 'Lab disks' || fail 'SR labels with spaces'
 grep -Fq "Lab disks ($DISK_SR)" output && grep -Fq "Training ISOs ($ISO_SR)" output || fail 'label resolution'
@@ -567,21 +663,21 @@ no_changes
     grep -Fq 'Another setup' output || fail 'lock check'
 ) 8< etc/xenopsd.conf.d
 no_changes
-if ALSO=",$EXTRA_SR" simulate --yes; then fail 'ambiguous ISO selection'; fi
+if ALSO=",$EXTRA_SR" simulate --iso --yes; then fail 'ambiguous ISO selection'; fi
 grep -Fq 'Multiple attached' output || fail 'missing ambiguous SR error'
 no_changes
 if simulate --yes --iso-sr "$TOOLS_SR"; then fail 'accepted guest tools SR'; fi
 no_changes
-if MOUNT_OPTS=ro simulate --efi-helper --yes; then fail 'read-only ISO storage'; fi
+if MOUNT_OPTS=ro simulate --iso --efi-helper --yes; then fail 'read-only ISO storage'; fi
 grep -Fq 'Cannot write' output || fail 'missing read-only SR error'
 no_changes
 printf 'ZealOS ISO fake bytes\n' > asset
-if simulate --efi-helper --yes; then fail 'corrupted ISO'; fi
+if simulate --iso --efi-helper --yes; then fail 'corrupted ISO'; fi
 grep -Fq 'mismatch' output || fail 'missing digest error'
 no_changes
 printf 'ZealOS ISO test bytes\n' > asset
 printf 'other content' > "$MOUNT/$ISO"
-if simulate --yes; then fail 'accepted existing ISO with a different checksum'; fi
+if simulate --iso --yes; then fail 'accepted existing ISO with a different checksum'; fi
 [[ $(cat "$MOUNT/$ISO") == 'other content' ]] || fail 'existing ISO overwritten'
 rm "$MOUNT/$ISO"
 no_changes
@@ -649,7 +745,7 @@ grep -Fq "bash $LAB/project/setup.sh --finish $VM_ID" output || fail 'finish mis
 # Fresh provisioning stages firmware by default. An existing VM never
 # switches to the helper or silently downloads a missing image on resume.
 rm slot0 slot1 slot2
-simulate --yes || fail 'default provisioning'
+simulate --iso --yes || fail 'ISO provisioning'
 staged
 grep -Fq "$FIRMWARE_URL" log || fail 'missing automatic firmware download'
 [[ ! -e slot0 && -s slot1 && -s slot2 && $(cat override) == "$pinned" ]] || fail 'wrong default layout'
@@ -679,14 +775,14 @@ grep -Fxq "xe vm-memory-limits-set uuid=$VM_ID static-min=2GiB static-max=2GiB d
 no_download
 staged
 rm slot1 slot2 "$target"
-simulate --yes --ovmf-override "$pinned" || fail 'explicit pinned download'
+simulate --iso --yes --ovmf-override "$pinned" || fail 'explicit pinned download'
 staged
 grep -Fq "$FIRMWARE_URL" log || fail 'missing explicit firmware download'
 
 # A custom image retains the launcher and slot 1/2 mapping, without a helper.
 rm slot1 slot2
 FILTER='other: true; platform_filter: false; remaining: false' FULL_PLATFORM=yes \
-    simulate --ovmf-override "$fw" --yes || fail 'firmware provisioning'
+    simulate --iso --ovmf-override "$fw" --yes || fail 'firmware provisioning'
 no_download
 [[ ! -e slot0 && -s slot1 && -s slot2 && $(cat override) == "$fw" ]] || fail 'wrong firmware layout'
 [[ $(grep -c '^xe vdi-create ' log) == 1 && $(grep -c '^xe vbd-create ' log) == 2 ]] || fail 'unexpected disk count'
@@ -751,16 +847,7 @@ if grep -Eq '^curl|^xe (sr-|vm-|vdi-|vbd-)' log; then fail 'launcher-only touche
 simulate --launcher-only --yes || fail 'repeated launcher installation'
 if grep -Fq 'xe-toolstack-restart' log; then fail 'unnecessary restart'; fi
 
-# Exercise the appliance path with no ISO service or template. Replace only
-# the private test copy's XVA pins, just as for the firmware fixture.
-printf 'good test bytes\n' > appliance.xva
-printf 'evil test bytes\n' > corrupt.xva
-printf 'short\n' > short.xva
-xva_size=$(stat -c %s appliance.xva)
-xva_sha=$(sha256sum appliance.xva | cut -d' ' -f1)
-sed -i -e "s/^xva_size=.*/xva_size=$xva_size/" -e "s/^xva_sha=.*/xva_sha=$xva_sha/" project/setup.sh
-cp appliance.xva 'Local copy.xva'
-ln -s appliance.xva symlink.xva
+# Importing an XVA bypasses the ISO library and installer template.
 marker="etc/zealous/vms/$VM_ID"
 reset_import() {
     rm -f slot0 slot1 slot2 empty imported override "$record" "$marker"
@@ -771,33 +858,56 @@ no_iso() {
     fi
     [[ -z $(find "$TMPDIR" -name appliance.xva -print -quit) ]] || fail 'unremoved XVA copy'
 }
-reject_xva() {
-    if simulate --import-xva "$@"; then fail "accepted invalid XVA request: $*"; fi
+no_import() {
     if grep -Eq '^xe (vm-import|vm-start|.*-set|.*-create)|^xe-toolstack-restart' log; then fail 'unverified import'; fi
+    [[ ! -e $record && ! -e $marker ]] || fail 'created XVA records before import'
     no_iso
     no_download
 }
+reject_xva() {
+    if simulate --import-xva "$@"; then fail "accepted invalid XVA request: $*"; fi
+    no_import
+}
+preview_xva() {
+    local endpoint=$1 tag=$2 hash=$3
+    shift 3
+    simulate "$@" || fail "XVA preview failed: $*"
+    no_import
+    [[ $(grep -Fc "$endpoint" log) == 1 && $(grep -c '^curl' log) == 1 ]] || fail 'preview downloaded files or queried the wrong release'
+    grep -Fq "$tag" output && grep -Fq "$hash" output || fail 'wrong preview release or digest'
+}
 reset_import
 rm "$target"
+preview_xva "$XVA_API" "$auto_tag" "$xva_sha" --check
+preview_xva "$XVA_API" "$auto_tag" "$xva_sha" --check --xva latest --amen
+preview_xva "$XVA_API" "$auto_tag" "$xva_sha" --gospel latest --check
+preview_xva "$XVA_API" "$auto_tag" "$xva_sha" --xva latest --gospel latest --check
+preview_xva "$PAST_API" "$past_tag" "$past_sha" --gospel "$past_tag" --check
+preview_xva "$LEGACY_API" "$legacy_tag" "$past_sha" --check --gospel "$legacy_tag"
+if ANSWER=NO simulate; then fail 'ignored cancellation of the default import'; fi
+no_import
+grep -Fq "$auto_tag" output && grep -Fq "$xva_sha" output || fail 'missing default release before confirmation'
+if grep -Fq '/releases/download/' log; then fail 'downloaded cancelled default appliance'; fi
 for path in short.xva corrupt.xva missing.xva symlink.xva; do reject_xva "$path" --yes; done
-reject_xva release --local-iso --yes
-reject_xva release --iso-sr "$ISO_SR" --yes
-reject_xva release --disk-gib 2 --yes
-reject_xva release --covenant 2G --amen
-reject_xva release --check --yes
-reject_xva release --launcher-only --yes
-XVA_ERROR=duplicate reject_xva release --yes
-ANSWER=NO reject_xva release
-if grep -q '^curl' log; then fail 'cancelled XVA download'; fi
-for why in short corrupt offline; do
-    XVA_ERROR=$why reject_xva release --yes
-    grep -Fq "$XVA_URL" log || fail 'missing pinned XVA request'
-done
+reject_xva latest --iso --yes
+reject_xva latest --local-iso --yes
+reject_xva latest --iso-sr "$ISO_SR" --yes
+reject_xva latest --disk-gib 2 --yes
+reject_xva latest --covenant 2G --amen
+reject_xva latest --launcher-only --yes
+XVA_ERROR=duplicate reject_xva latest --yes
+# A local file named 'release' must not silently revive the former keyword.
+cp appliance.xva release
+if simulate --xva release --amen; then fail 'accepted removed --xva release mode'; fi
+no_import
+reject_xva release --yes
 
-ANSWER=YES simulate --xva release --disk-sr 'Lab disks' || fail 'release import'
+# Bare invocation downloads just the newest automated XVA and the host firmware.
+ANSWER=YES simulate || fail 'default appliance import'
 no_iso
 staged
-grep -Fq "$XVA_URL" log && grep -Fq "$FIRMWARE_URL" log || fail 'missing XVA or firmware download'
+[[ $(grep -Fc "$XVA_API" log) == 1 && $(grep -Fc "$AUTO_URL" log) == 1 && $(grep -Fc "$FIRMWARE_URL" log) == 1 ]] ||
+    fail 'missing or repeated XVA or firmware request'
 grep -Fq "xe vm-param-set uuid=$VM_ID name-label=ZealOS Appliance" log || fail 'default appliance name'
 grep -Fq "xe vm-start uuid=$VM_ID on=$HOST_ID" log || fail 'appliance did not start on chosen host'
 grep -Fq 'DVD empty' output && grep -Fq "https://192.0.2.1/#/vm/$VM_ID/console" output || fail 'missing disk boot instructions'
@@ -820,7 +930,7 @@ done
 XVA_ERROR=nodvd simulate --xva 'Local copy.xva' --name 'From archive' --disk-sr "$DISK_SR" -y ||
     fail 'local import with missing DVD'
 no_iso
-if grep -q '^curl' log; then fail 'unexpected network request on local import'; fi
+[[ $(grep -Fc "$XVA_API" log) == 1 && $(grep -c '^curl' log) == 1 ]] || fail 'local import must check metadata only'
 grep -Fq 'name-label=From archive' log || fail 'appliance name not applied'
 [[ $(grep -c '^xe vbd-create ' log) == 1 && -e empty && -e slot2 ]] || fail 'failed to add an empty DVD'
 reset_import
@@ -843,49 +953,40 @@ for choice in auto forced; do
 done
 cmp appliance.xva 'Local copy.xva' || fail 'local XVA modified'
 
-# Require the automated lookup to use both the size and digest from GitHub.
-# The local and pinned-release tests above still use the original fixture.
-sed -i -e 's/^xva_size=.*/xva_size=1/' -e "s/^xva_sha=.*/xva_sha=$(printf '%064d' 0)/" project/setup.sh
-mkdir bad
-python3 - "$xva_size" "$xva_sha" <<'PY'
-import json, os, sys
+# An exact XVA tag must come from its own endpoint. Never substitute the
+# latest release, consult the ISO repository or trust a mismatched asset.
+for bad in xva-auto-123 "${past_tag}0" "${past_tag}/extra" "${past_tag}?" 'zealos-2.3-xva1' 'agent-v0.1.0' '../release'; do
+    reject_xva latest --gospel "$bad" --amen
+    if grep -q '^curl' log; then fail "queried invalid XVA tag: $bad"; fi
+done
+cp past.json valid-past.json
+for invalid in bad-tag/*; do
+    cp "$invalid" past.json
+    if simulate --gospel "$past_tag" --amen; then fail "accepted malformed tag metadata: $invalid"; fi
+    no_import
+    [[ $(grep -Fc "$PAST_API" log) == 1 && $(grep -c '^curl' log) == 1 ]] || fail 'fallback or download after bad release'
+done
+cp valid-past.json past.json
+if XVA_ERROR=api simulate --gospel "$past_tag" --amen; then fail 'missing release fallback'; fi
+no_import
+[[ $(grep -Fc "$PAST_API" log) == 1 && $(grep -c '^curl' log) == 1 ]] || fail 'retried another release'
+reject_xva appliance.xva --gospel "$past_tag" --amen
+grep -Fq "$PAST_API" log || fail 'local pin bypassed release query'
+reject_xva past.xva --amen
+grep -Fq "$XVA_API" log || fail 'local file bypassed latest lookup'
+EXPECT_XVA=past.xva simulate --gospel "$past_tag" --amen || fail 'historical XVA import'
+no_iso
+[[ $(grep -Fc "$PAST_API" log) == 1 && $(grep -Fc "$PAST_URL" log) == 1 && $(grep -c '^curl' log) == 2 ]] ||
+    fail 'historical XVA request mismatch'
+grep -q '^xe vm-import ' log && [[ $(cat power) == running ]] || fail 'past appliance did not boot'
+reset_import
+EXPECT_XVA=past.xva simulate --xva past.xva --gospel "$legacy_tag" --amen || fail 'local historical XVA import'
+no_iso
+[[ $(grep -Fc "$LEGACY_API" log) == 1 && $(grep -c '^curl' log) == 1 ]] || fail 'local historical import fetched another release'
+grep -q '^xe vm-import ' log && [[ $(cat power) == running ]] || fail 'local past appliance did not boot'
+reset_import
 
-def save(path, rows):
-    with open(path, "w") as out:
-        json.dump(rows, out)
-
-url = os.environ["AUTO_URL"]
-tag, name = url.split("/")[-2:]
-asset = dict(name=name, browser_download_url=url, size=int(sys.argv[1]),
-             digest="sha256:" + sys.argv[2], state="uploaded")
-build = dict(draft=False, prerelease=False, published_at="2026-01-02T00:00:00Z",
-             tag_name=tag, assets=[asset, {"name": "NOTICES.txt"}])
-old_tag = "xva-auto-" + "a" * 64
-old = dict(build, tag_name=old_tag, published_at="2026-01-01T00:00:00Z",
-           assets=[dict(asset, browser_download_url=url.replace(tag, old_tag))])
-later = dict(build, published_at="2026-01-03T00:00:00Z")
-skip = [dict(later, tag_name="zealos-2.03.122-xva1"),
-        dict(later, tag_name=tag[:-1]), dict(later, tag_name=tag + "\n"),
-        dict(later, tag_name="xva-auto-" + "F" * 64),
-        dict(later, draft=True), dict(later, prerelease=True)]
-save("valid.json", [old, build] + skip)
-save("bad/no-build", skip)
-save("bad/tie", [build, dict(old, published_at=build["published_at"])])
-save("bad/date", [old, dict(build, published_at=None)])
-save("bad/flags", [old, dict(build, draft="false")])
-save("bad/no-xva", [old, dict(build, assets=[])])
-save("bad/multiple", [old, dict(build, assets=[asset, {"name":"other.XVA"}])])
-for i, change in enumerate([
-    dict(name="other.xva", browser_download_url=url.replace(name, "other.xva")),
-    dict(browser_download_url=url.replace(tag, old_tag)),
-    dict(browser_download_url=url.replace("github.com", "example.com")),
-    dict(browser_download_url=url + "?redirect"), dict(state="starter"),
-    dict(digest=None), dict(digest="sha256:" + "x"*64),
-    dict(size=0), dict(size=2**30), dict(size=True), dict(size="16"), dict(size=16.0),
-]):
-    save("bad/asset%d" % i, [old, dict(build, assets=[dict(asset, **change)])])
-PY
-printf '{' > bad/json
+# No download or fallback after a bad release-list response.
 for invalid in bad/*; do
     cp "$invalid" releases.json
     reject_xva latest --yes
@@ -894,14 +995,16 @@ for invalid in bad/*; do
 done
 cp valid.json releases.json
 cp appliance.xva zealos.xva
-reject_xva zealos.xva --amen
-if grep -q '^curl' log; then fail 'legacy local file tried to resolve a rolling release'; fi
+simulate --import-xva zealos.xva --amen || fail 'legacy alias should verify against latest'
+[[ $(grep -Fc "$XVA_API" log) == 1 && $(grep -c '^curl' log) == 1 ]] || fail 'legacy alias did not verify metadata'
+grep -q '^xe vm-import ' log || fail 'legacy alias did not import'
+reset_import
 for file in short.xva corrupt.xva symlink.xva missing.xva; do
     if simulate --xva "$file" --amen; then fail "accepted unverified --xva file: $file"; fi
-    if grep -Eq '^xe (vm-import|vm-start|.*-set|.*-create)|^xe-toolstack-restart' log; then fail 'unverified local import'; fi
+    no_import
 done
 if XVA_ERROR=api simulate --xva zealos.xva --amen; then fail 'accepted file without GitHub digest'; fi
-if grep -q '^xe vm-import' log; then fail 'imported file after API failure'; fi
+no_import
 simulate --xva zealos.xva --amen --tithe 1536M --commandments 4 || fail 'verified renamed rolling XVA'
 no_iso
 [[ $(grep -Fc "$XVA_API" log) == 1 && $(grep -c '^curl' log) == 1 ]] || fail 'local rolling import downloaded a file or re-resolved digest'

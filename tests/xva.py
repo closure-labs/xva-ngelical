@@ -24,9 +24,10 @@ audit_spec.loader.exec_module(audit)
 
 class ApplianceTests(unittest.TestCase):
     def test_versions(self):
-        self.assertEqual(hashlib.sha256(builder.metadata()).hexdigest(),
+        self.assertEqual(hashlib.sha256(builder.metadata('2.03.122')).hexdigest(),
                          '2eda3136d84a8123f6a8404de203f51d43b972f5cdfb522e26fb4339d361ffaa')
-        self.assertEqual(builder.metadata(), builder.metadata('2.03.122'))
+        with self.assertRaises(TypeError):
+            builder.metadata()
         self.assertIn(b'ZealOS 2.04.1.', builder.metadata('2.04.1'))
         self.assertIn(b'XVA-ngelical AHCI launcher', builder.metadata('2.04.1'))
         for value in ('2.03', 'x', '1.2.3', '2.03.122/', '2.03.122\n'):
@@ -48,7 +49,7 @@ class ApplianceTests(unittest.TestCase):
                 audit.versions((files | {name: value}).__getitem__)
 
     def test_profile(self):
-        xml = builder.metadata()
+        xml = builder.metadata('2.04.1')
         model = xmlrpc.client.loads(b'<params><param>' + xml + b'</param></params>')[0][0]
         self.assertEqual(model['version']['hostname'], 'localhost')
         objects = model['objects']
@@ -73,7 +74,8 @@ class ApplianceTests(unittest.TestCase):
         self.assertEqual(records[vdi['SR']]['VDIs'], [disk['VDI']])
 
     def invoke(self, digest, *args):
-        argv = [str(script), '--disk-sha256', digest, *map(str, args)]
+        version = [] if '--version' in args else ['--version', '2.03.122']
+        argv = [str(script), '--disk-sha256', digest, *version, *map(str, args)]
         with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()):
             builder.main()
 

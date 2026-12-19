@@ -10,7 +10,7 @@ root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 mkdir "$root/host" "$root/efi"
 ''']
-for path in ['host/zealos-qemu-wrapper', 'efi/release.py', 'efi/gospel.py', 'efi/helper.img.bz2.b64']:
+for path in ['host/zealos-qemu-wrapper', 'efi/release.py', 'efi/gospel.py', 'efi/xva.py', 'efi/helper.img.bz2.b64']:
     data = (root/path).read_text()
     assert data.endswith('\n') and '\nANOINT_EOF\n' not in data
     pieces.append(f'''cat > "$root/{path}" <<'ANOINT_EOF'
