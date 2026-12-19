@@ -35,6 +35,48 @@ max_gib=2040
 disk_gib= memory= vcpus=
 preach() { printf '%s\n' "$*"; }
 die() { preach "anoint: $*" >&2; exit 1; }
+valid_name() {
+    [[ $1 == *[![:space:]]* && $1 != *[[:cntrl:]]* ]]
+}
+name_taken() {
+    local matches
+    matches=$(xe vm-list name-label="$1" --minimal) || die 'Cannot check VM names in the pool.'
+    [[ -n $matches ]]
+}
+choose_name() {
+    local base=$name suggestion reply number=2
+    valid_name "$name" || die 'Choose a nonblank VM name without control characters.'
+    if ! name_taken "$name"; then return; fi
+    [[ $named == no ]] || die "VM name '$name' already exists. Choose another --name or use --resume with its UUID."
+    preach "The parish register already has '$base'. Existing VMs will be left alone."
+    while :; do
+        suggestion="$base $number"
+        if name_taken "$suggestion"; then
+            number=$((number + 1))
+            continue
+        fi
+        if [[ $preview == yes || $yes == yes ]]; then
+            name=$suggestion
+            return
+        fi
+        IFS= read -r -p "Name the new guest or press Enter for [$suggestion]: " reply ||
+            die 'Name prompt cancelled. No VM created.'
+        reply=${reply:-$suggestion}
+        if ! valid_name "$reply"; then
+            preach 'Choose a nonblank name without control characters, or press Enter for the suggestion.'
+        elif name_taken "$reply"; then
+            preach "'$reply' is already in the register. Try another name."
+        else
+            name=$reply
+            return
+        fi
+    done
+}
+check_name_available() {
+    if name_taken "$name"; then
+        die "Another VM claimed '$name' after the preview. No VM created. Choose another name."
+    fi
+}
 valid_size() {
     [[ $1 =~ ^[1-9][0-9]{0,3}$ ]] && (( $1 <= max_gib ))
 }
@@ -73,7 +115,7 @@ choose_size() {
 }
 usage() {
     cat <<HELP
-XVA-ngelical | Anoint a ZealOS VM on XCP-ng 8.3
+XVA-ngelical | Anoint a ZealOS VM on XCP-ng 8.3 with Python 3
 
 Quick start on the host
   ./$script                Import the latest XVA. Print the XO Lite link.
@@ -91,7 +133,9 @@ Choose one rite
   --check              Preview either rite. No disk or VM changes.
 
 Name the guest and set its portion
-  --name NAME          Give the new VM a name.
+  If the default is taken, press Enter for the next free number (starting
+  at 2) or type a different name. --check previews it. --amen accepts it.
+  --name NAME          Require this exact, unused VM name.
   --disk-sr LABEL_OR_UUID   Choose the disk SR. Quote names with spaces.
   --commandments N     Allocate 1-8 vCPUs (default 1).
   --tithe 1G           Allocate 1-16 GiB or 1024-16384 MiB of RAM (default 1 GiB).
@@ -243,6 +287,8 @@ if [[ $mode == firmware && ( $named == yes || -n $iso_sr || -n $disk_sr || $loca
 fi
 [[ $EUID == 0 ]] || die 'Run on the chosen XCP-ng host as root.'
 [[ -r $inventory ]] || die 'Cannot locate XCP-ng inventory.'
+command -v python3 >/dev/null && python3 -c 'import sys; sys.exit(sys.version_info.major != 3)' ||
+    die 'Python 3 is required. Check that python3 is installed on this host.'
 # shellcheck disable=SC1090
 source "$inventory"
 exec 9< /etc/xenopsd.conf.d
@@ -592,16 +638,15 @@ uuid "$disk_sr" && uuid "$(pbd "$disk_sr")" &&
 # Resolve once before confirmation. Verify both local and downloaded files
 # against this same selection even if a new release appears during setup.
 resolve_xva() {
-    local py selection tag endpoint
+    local selection tag endpoint
     local api_base=https://api.github.com/repos/closure-labs/xva-ngelical/releases
-    py=$(command -v python3 || command -v python) || die 'Python 2.7 or 3 is required.'
     if [[ $gospel == latest ]]; then
         endpoint="$api_base?per_page=100"
     else
         endpoint="$api_base/tags/$gospel"
     fi
     selection=$(fetch --max-time 60 --max-filesize 8388608 "$endpoint" |
-        "$py" "$root/efi/xva.py" "$gospel") ||
+        python3 "$root/efi/xva.py" "$gospel") ||
         die "Cannot resolve XVA release $gospel. Check access and the release tag."
     read -r tag xva_url xva_size xva_sha <<< "$selection"
     [[ $xva_size =~ ^[1-9][0-9]*$ && $xva_sha =~ ^[0-9a-f]{64}$ ]] || die 'Incomplete XVA metadata.'
@@ -665,6 +710,7 @@ import_xva() {
     fi
     xe vm-param-set uuid="$vm" name-label="$name"
 }
+choose_name
 echo "Host: $host_name ($host)   New VM: $name"
 echo "Disk SR: $(xe sr-param-get uuid="$disk_sr" param-name=name-label) ($disk_sr)"
 if [[ $mode == xva ]]; then
@@ -677,7 +723,6 @@ if [[ $mode == xva ]]; then
     fi
     echo "Installed appliance: $xva_size bytes, SHA-256: $xva_sha"
 else
-    py=$(command -v python3 || command -v python) || die 'Python 2.7 or 3 is required.'
     template=$(xe template-list name-label='Other install media' --minimal)
     uuid "$template" || die 'Expected one Other install media template.'
     iso_dir=/var/opt/zealous-iso
@@ -706,10 +751,10 @@ else
         [[ $local_iso == no || $iso_dir == /var/opt/zealous-iso ]] || die 'Unexpected local SR path.'
     fi
     if [[ -n $gospel ]]; then
-        asset=$("$py" "$root/efi/gospel.py" "$gospel" | "$py" "$root/efi/release.py") ||
+        asset=$(python3 "$root/efi/gospel.py" "$gospel" | python3 "$root/efi/release.py") ||
             die 'No verified ISO for --gospel.'
     else
-        asset=$(fetch "$api" | "$py" "$root/efi/release.py")
+        asset=$(fetch "$api" | python3 "$root/efi/release.py")
     fi
     read -r url digest size <<< "$asset"
     file=${url##*/}
@@ -732,7 +777,6 @@ else
         verify "$target" || die 'Existing ISO differs from GitHub digest. No overwrite attempted.'
         echo 'Verified existing ISO.'
     fi
-    echo "Keep the script for the finish step: $run_script"
 fi
 check_conflicts
 if check_launcher; then
@@ -741,8 +785,6 @@ else
     preach 'First setup installs a host-wide AHCI launcher and runs xe-toolstack-restart.'
     preach 'XO may disconnect. Finish backups and migrations first. Use a maintenance window.'
 fi
-exists=$(xe vm-list name-label="$name" --minimal)
-[[ -z $exists ]] || die "VM name already exists ($exists). Choose --name or use --resume."
 choose_size
 if [[ $preview == yes ]]; then
     preach 'Rehearsal complete. No changes made. Check free space and write access before setup.'
@@ -768,6 +810,7 @@ else
     echo "$helper_sha  $tmp/helper.img" | sha256sum -c -
 fi
 if [[ $mode == xva ]]; then
+    check_name_available
     prepare_dirs
     import_xva
 else
@@ -789,6 +832,7 @@ else
     xe sr-scan uuid="$iso_sr"
     cdid=$(xe vdi-list sr-uuid="$iso_sr" location="$file" --minimal)
     uuid "$cdid" || die 'Rescan did not find exactly one matching ISO VDI.'
+    check_name_available
     prepare_dirs
     vm=$(xe vm-install template="$template" new-name-label="$name" sr-uuid="$disk_sr")
     uuid "$vm" || die 'VM creation returned an invalid UUID.'
@@ -838,6 +882,10 @@ uuid "$system_vbd" && uuid "$dvd" || die 'Attachment failure.'
 # Preserve the four-field record for existing helper installations.
 echo "$host $helper_vbd $system_vbd $dvd${ovmf:+ $ovmf $ovmf_sha}" > "$state/$vm.devices"
 install -m 0644 /dev/null "$state/vms/$vm"
+if [[ -n ${ANOINT_STREAM_DIR:-} && $ANOINT_STREAM_DIR/anoint == "$0" ]]; then
+    touch "$ANOINT_STREAM_DIR/.keep"
+fi
+preach "Keep this script for recovery: $run_script"
 preach 'Lost communion with XO? Let XAPI recover, then reconnect to this host and run'
 preach "bash $run_script --resume $vm"
 install_launcher

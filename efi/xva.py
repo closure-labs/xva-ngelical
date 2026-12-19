@@ -1,5 +1,4 @@
-"""Validate GitHub XVA metadata for anoint. Compatible with Python 2.7 and 3."""
-from __future__ import print_function
+"""Validate GitHub XVA metadata for anoint."""
 import datetime
 import json
 import re

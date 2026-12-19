@@ -61,13 +61,13 @@ The script checks hashes. For an independent signature check, use a workstation 
 
 ### Automatic staging only
 
-To prepare an additional host or check an existing copy, run this command as root on that host. It verifies the setup script and runs `--firmware-only`. This mode requires override support and asks for confirmation before staging a missing file. It leaves the launcher, VMs and storage repositories untouched and requires no toolstack restart.
+To prepare an additional host or check an existing copy, run this [one-liner from GitHub](DESIGN.md#running-from-github) as root on that host. The `--firmware-only` rite requires override support and asks for confirmation before staging a missing file. It leaves the launcher, VMs and storage repositories untouched and requires no toolstack restart.
 
 ```bash
-d=$(mktemp -d /var/tmp/xva-ngelical.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/c68d70f9f1bc8e386d46da6c53a908019a40622c/anoint -o anoint && echo '3cc084e2896186189fa228a47c499d8281bc079245ed0600da05436f3f5b9f14  anoint' | sha256sum -c - && chmod +x anoint && ./anoint --firmware-only
+curl -fsSL https://raw.githubusercontent.com/closure-labs/xva-ngelical/main/anoint | bash -s -- --firmware-only
 ```
 
-If the verified script is already present, run `./anoint --firmware-only`. To give your assent in advance, append `--amen` (also `--yes` or `-y`). Check the verified firmware path. Each host needs its own copy. Follow the [pool checklist](DESIGN.md#pool-cold-starts) for the launcher and the VM's host-specific configuration.
+If you already have the script, run `./anoint --firmware-only`. To give your assent in advance, append `--amen` (also `--yes` or `-y`). Check the verified firmware path. Each host needs its own copy. Follow the [pool checklist](DESIGN.md#pool-cold-starts) for the launcher and the VM's host-specific configuration.
 
 ### Manual staging from a workstation
 
@@ -112,9 +112,9 @@ Expect a regular file, root ownership, mode 644, one link and an OK hash. Once v
 
 ## 3. Create a managed VM
 
-Run `./anoint` to [import the latest validated appliance](XVA.md) or follow the [fresh ISO installation guide](INSTALL.md). The first installation of the AHCI launcher runs `xe-toolstack-restart` and can briefly disconnect XO. Use a maintenance window. Setup stops if it finds a conflicting custom launcher.
+Use the [one-line setup](README.md#quick-start) to [import the latest validated appliance](XVA.md) or follow the [fresh ISO installation guide](INSTALL.md). Both require Python 3. The first installation of the AHCI launcher runs `xe-toolstack-restart` and can briefly disconnect XO. Use a maintenance window. Setup stops if it finds a conflicting custom launcher.
 
-To require the tested firmware for an ISO installation, use the following commands in the verified script directory. Add the same [storage options](INSTALL.md#storage-selection) to both lines if needed.
+To require the tested firmware for an ISO installation, use these commands with a local copy of `anoint`. Add the same [storage options](INSTALL.md#storage-selection) to both lines if needed.
 
 ```bash
 fw=zealous-xen-20261117-3.fc45.fd

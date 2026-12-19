@@ -63,6 +63,7 @@ src=
 while (( $# )); do
     case $1 in
         -o|--output) shift; dest=$1 ;;
+        https://raw.githubusercontent.com/closure-labs/xva-ngelical/main/anoint) src=project/stream ;;
         https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases/latest) src=iso.json ;;
         'https://api.github.com/repos/Zeal-Operating-System/ZealOS/releases?per_page=100&page=1') src=iso-history.json ;;
         https://github.com/Zeal-Operating-System/ZealOS/releases/download/latest/"$ISO") src=asset ;;
@@ -162,11 +163,17 @@ case $1 in
     pbd-list) echo 00000000-0000-4000-8000-000000000011 ;;
     pbd-param-get) if [[ $* == *param-key=location* ]]; then echo '192.0.2.2:/iso'; fi ;;
     vm-list)
+        label=$(arg name-label "$@")
         if [[ -n $uuid ]]; then
             [[ $uuid == "$VM_ID" && $* == *'power-state=halted'* ]] || exit 1
             if [[ ${XVA_ERROR:-} != running ]]; then echo "$VM_ID"; fi
-        elif [[ -n $(arg name-label "$@") ]]; then
-            if [[ ${XVA_ERROR:-} == duplicate ]]; then echo "$VM_ID"; fi
+        elif [[ -n $label ]]; then
+            [[ $label != "${LOOKUP_ERROR:-}" ]] || exit 1
+            if grep -Fxq -- "$label" <<< "${TAKEN_NAMES:-}"; then
+                echo "$VM_ID"
+            elif [[ $label == "${CLAIM_NAME:-}" && $(grep -Fxc "xe $*" "$LAB/log") -gt 1 ]]; then
+                echo "$VM_ID"  # Another caller took this name after the initial check.
+            fi
         elif [[ ${XVA_ERROR:-} == existing ]]; then
             echo "$HOST_ID,$VM_ID,$EXTRA_SR"
         fi ;;
@@ -335,7 +342,11 @@ fail() {
 }
 simulate() {
     : > "$LAB/log"
-    bash "$LAB/project/setup.sh" "$@" <<< "${ANSWER:-}" > "$LAB/output" 2>&1
+    if [[ -v ANSWER ]]; then
+        bash "$LAB/project/setup.sh" "$@" <<< "$ANSWER" > "$LAB/output" 2>&1
+    else
+        bash "$LAB/project/setup.sh" "$@" </dev/null > "$LAB/output" 2>&1
+    fi
 }
 no_changes() {
     if grep -Eq '^xe (vm-install|vm-import|vm-start|.*-create|.*-set|sr-scan|vdi-import)|^xe-toolstack-restart' log; then
@@ -441,6 +452,22 @@ for i, change in enumerate([
 PY
 printf '{' > bad/json
 cp valid.json releases.json
+
+# Only an unversioned interpreter is on this PATH. Even a working python
+# executable must not be used as a fallback for a missing python3.
+mkdir no-python3
+ln -s /usr/bin/{awk,base64,basename,bash,bunzip2,cat,chmod,cmp,cut,dirname,flock,grep,gzip,ln,mkdir,readlink,rm,sha256sum,tr} no-python3/
+ln -s "$(command -v python3)" no-python3/python
+without_python3() {
+    if PATH="$LAB/bin:$LAB/no-python3" simulate --check "$@"; then fail 'accepted plain python'; fi
+    grep -Eiq 'python ?3' output || fail 'missing python3 requirement'
+    if grep -q '^curl' log; then fail 'contacted GitHub without python3'; fi
+    no_staging
+}
+without_python3
+without_python3 --iso
+ln -s /usr/bin/false no-python3/python3
+without_python3  # An unusable python3 must also stop before any network requests.
 
 # Validate size input before any storage changes, including malicious arithmetic.
 for bad in 0 -2 2041 1000000000000000000 2.5 02 4GiB '1+1' '1;exit'; do
@@ -745,7 +772,9 @@ grep -Fq "bash $LAB/project/setup.sh --finish $VM_ID" output || fail 'finish mis
 # Fresh provisioning stages firmware by default. An existing VM never
 # switches to the helper or silently downloads a missing image on resume.
 rm slot0 slot1 slot2
-simulate --iso --yes || fail 'ISO provisioning'
+TAKEN_NAMES=$'ZealOS\nZealOS 3' ANSWER=$'\n\nYES' simulate --iso || fail 'ISO name, size and approval prompts'
+grep -Fq 'new-name-label=ZealOS 2 ' log || fail 'ISO missed first free name'
+grep -Eq 'xe vdi-create .*system .*virtual-size=2GiB$' log || fail 'name prompt consumed ISO size'
 staged
 grep -Fq "$FIRMWARE_URL" log || fail 'missing automatic firmware download'
 [[ ! -e slot0 && -s slot1 && -s slot2 && $(cat override) == "$pinned" ]] || fail 'wrong default layout'
@@ -895,7 +924,15 @@ reject_xva latest --iso-sr "$ISO_SR" --yes
 reject_xva latest --disk-gib 2 --yes
 reject_xva latest --covenant 2G --amen
 reject_xva latest --launcher-only --yes
-XVA_ERROR=duplicate reject_xva latest --yes
+# The first free number may fall between existing names. A rehearsal must
+# leave the pool untouched and work without a terminal.
+taken=$'ZealOS Appliance\nZealOS Appliance 2\nZealOS Appliance 4'
+TAKEN_NAMES="$taken" preview_xva "$XVA_API" "$auto_tag" "$xva_sha" --check
+grep -q 'New VM: ZealOS Appliance 3$' output || fail 'wrong preview name'
+TAKEN_NAMES="$taken" reject_xva latest  # EOF during name selection
+TAKEN_NAMES="$taken" ANSWER=$'Replacement\nYES' reject_xva latest --name 'ZealOS Appliance'
+TAKEN_NAMES="$taken" reject_xva latest --name 'ZealOS Appliance 2' --yes
+TAKEN_NAMES="$taken" LOOKUP_ERROR='ZealOS Appliance 3' reject_xva latest --amen
 # A local file named 'release' must not silently revive the former keyword.
 cp appliance.xva release
 if simulate --xva release --amen; then fail 'accepted removed --xva release mode'; fi
@@ -918,6 +955,22 @@ simulate --resume "$VM_ID" || fail 'appliance resume'
 [[ $(cat power) == running ]] || fail 'resume left appliance halted'
 if grep -Eq '^curl|^xe vm-import' log; then fail 'resume repeated import'; fi
 reset_import
+
+# Reuse the same invocation for a free suggestion, a custom label after two
+# invalid attempts, and unattended provisioning. Never rename an existing VM.
+named_import() {
+    local expected=$1
+    shift
+    TAKEN_NAMES="$taken" simulate "$@" || fail "name selection for $expected"
+    grep -Fxq "xe vm-param-set uuid=$VM_ID name-label=$expected" log || fail "did not apply $expected"
+    [[ $(grep -c '^xe vm-import ' log) == 1 ]] || fail 'expected exactly one import'
+    reset_import
+}
+ANSWER=$'\nYES' named_import 'ZealOS Appliance 3'
+CLAIM_NAME='ZealOS Appliance 3' ANSWER=$'\n\nYES' named_import 'ZealOS Appliance 5'
+ANSWER=$'ZealOS Appliance 2\n   \nMy ZealOS VM\nYES' named_import 'My ZealOS VM'
+named_import 'ZealOS Appliance 3' --amen
+TAKEN_NAMES="$taken" CLAIM_NAME='ZealOS Appliance 3' reject_xva latest --amen
 
 for why in multiple existing running readonly size shared extra media; do
     if XVA_ERROR=$why simulate --import-xva appliance.xva --yes; then fail "unsafe import: $why"; fi
@@ -1026,4 +1079,51 @@ no_iso
 [[ $(grep -Fc "$XVA_API" log) == 1 && $(grep -Fc "$AUTO_URL" log) == 1 ]] || fail 'unexpected XVA requests'
 grep -Fq -- "--max-filesize $xva_size $AUTO_URL" log || fail 'incorrect automated download size'
 grep -q '^xe vm-import ' log && [[ $(cat power) == running ]] || fail 'automated XVA did not boot'
+
+if [[ ${1:-} == anoint ]]; then
+    # Recompute just the stream checksum after redirecting all dom0 paths to
+    # the mock host. quickstart.sh separately verifies the unmodified download.
+    reset_import
+    python3 - <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import re
+header, mark, rest = Path('project/setup.sh').read_bytes().partition(b'\n#!/bin/bash\n')
+assert mark
+body = mark[1:] + rest
+digest = sha256(body).hexdigest().encode()
+header, count = re.subn(b'[a-f0-9]{64}  anoint', digest + b'  anoint', header)
+assert count == 1
+Path('project/stream').write_bytes(header + b'\n' + body)
+PY
+    # Run the exact quick start with a controlling terminal. User answers
+    # must reach the child, never the shell consuming the download.
+    stream='curl -fsSL https://raw.githubusercontent.com/closure-labs/xva-ngelical/main/anoint | bash'
+    terminal() {
+        : > log
+        SHELL=/bin/bash timeout 25 script -qec "$stream${1:-}" /dev/null >output 2>&1
+    }
+    if TAKEN_NAMES="$taken" terminal <<< $'\nNO'; then fail 'stream ignored cancellation'; fi
+    no_import
+    if compgen -G "$TMPDIR/xva-ngelical.*" >/dev/null; then fail 'leaked cancelled script'; fi
+    TAKEN_NAMES="$taken" terminal <<< $'\nYES' || fail 'piped quick start'
+    grep -Fq '[ZealOS Appliance 3]' output || fail 'missing numbered name in terminal'
+    grep -Fxq "xe vm-param-set uuid=$VM_ID name-label=ZealOS Appliance 3" log || fail 'lost terminal response'
+    saved=("$TMPDIR"/xva-ngelical.*/anoint)
+    [[ ${#saved[@]} == 1 && -f $saved && $(stat -c %a "$saved") == 700 &&
+        $(stat -c %a "$(dirname "$saved")") == 700 ]] || fail 'private recovery script'
+    grep -Fq "bash $saved --resume $VM_ID" output || fail 'unusable resume path'
+    bash "$saved" --resume "$VM_ID" >output 2>&1 || fail 'saved recovery script'
+    reset_import
+    TAKEN_NAMES="$taken" terminal ' -s -- --xva "Local copy.xva"' <<< $'My guest\nYES' ||
+        fail 'relative local XVA from pipeline'
+    grep -Fxq "xe vm-param-set uuid=$VM_ID name-label=My guest" log || fail 'custom name lost'
+    reset_import
+    TAKEN_NAMES=ZealOS terminal ' -s -- --iso' <<< $'\n\nYES' || fail 'piped ISO setup'
+    grep -Fq 'new-name-label=ZealOS 2 ' log || fail 'lost ISO name prompt'
+    finish=$(awk '/^bash .* --finish / {print $2}' output)
+    [[ $finish == "$TMPDIR"/xva-ngelical.*/anoint && -f $finish ]] || fail 'missing saved finish command'
+    bash "$finish" --finish "$VM_ID" <<< YES >output 2>&1 || fail 'saved finish script'
+    [[ -f empty && $(cat power) == running ]] || fail 'saved finish did not start from disk'
+fi
 echo 'Setup tests passed'

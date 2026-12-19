@@ -1,5 +1,4 @@
-"""Select the official hybrid ISO. Compatible with dom0 Python 2.7 and Python 3."""
-from __future__ import print_function
+"""Select the official hybrid ISO."""
 import json
 import re
 import sys

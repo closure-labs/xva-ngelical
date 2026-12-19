@@ -2,7 +2,7 @@
 
 [One-line setup](README.md#quick-start) · [Releases](https://github.com/closure-labs/xva-ngelical/releases) · [Build your own](BUILD.md)
 
-**The short service** takes you straight to `C:/Home`. Follow the one-line setup or run `./anoint` if you already have the verified script. ZealOS is installed on the disk. Leave the DVD empty and skip the installer and `--finish`.
+**The short service** takes you straight to `C:/Home`. Follow the one-line setup or run `./anoint` if you already have the script. ZealOS is installed on the disk. Leave the DVD empty and skip the installer and `--finish`.
 
 The appliance comes with one vCPU, 1 GiB of fixed RAM, a 2 GiB disk with C and D, and no network adapter. It uses UEFI with Secure Boot off. The [guest agent](agent/README.md) is optional. For a different disk size, choose a [fresh ISO install](INSTALL.md).
 
@@ -13,7 +13,7 @@ The appliance comes with one vCPU, 1 GiB of fixed RAM, a 2 GiB disk with C and D
 
 ## Choose a release · The gospel according to GitHub
 
-Run one of these on the **XCP-ng host that will run the guest** as root. Each command uses GitHub release metadata, including when the XVA is already on disk. Allow HTTPS to GitHub and have Python 2.7 or 3 on dom0.
+Run as root on the **XCP-ng host that will run the guest**. You need Python 3 and HTTPS access to GitHub for release metadata, even with a local XVA. The examples use a local script. For the [one-liner from GitHub](DESIGN.md#running-from-github), put the same options after `bash -s --`.
 
 | Your choice | Command |
 | --- | --- |
@@ -33,9 +33,10 @@ The release must have one uploaded XVA with a valid filename, repository URL, by
 
 ## Import and start · First boot
 
-1. **Choose a home.** Run `./anoint --list-srs` to see storage repositories (SRs). Use the pool default if available or append `--disk-sr "<disk SR label>"` to your import command. Use a UUID if names collide. You can also append `--name "<new VM name>"`. Allow space on dom0 for a temporary copy of the XVA and on the SR for the 2 GiB disk plus overhead. No ISO library or template is required.
-2. **Give your blessing.** Review the host, disk SR, release, digest and boot method. Type **YES** to proceed. Setup checks the size and SHA-256, prepares the [firmware](FIRMWARE.md) and runs `xe vm-import`. It verifies the halted VM's disk and DVD, sets host affinity, registers the new UUID with the AHCI launcher and starts the VM. Save the VM UUID and script path.
-3. **Check the console.** Open the printed XO Lite link and let Limine boot C. A brief ATAPI capacity warning or delay can occur when ZealOS checks the empty DVD. Press **Space** to dismiss the spinning logo. At `C:/Home`, enter the following commands separately. Type directly with **Shift** if the console clipboard drops capitals.
+1. **Choose a home.** Run `./anoint --list-srs` to see storage repositories (SRs). Use the pool default if available or append `--disk-sr "<disk SR label>"`. Use a UUID if SR names collide. Allow space on dom0 for a temporary copy of the XVA and on the SR for the 2 GiB disk plus overhead. No ISO library or template is required.
+2. **Name the guest.** If `ZealOS Appliance` is taken, press **Enter** for the first free numbered name, starting at `ZealOS Appliance 2`, or type a different name. `--check` previews the suggestion. `--amen` accepts it and approves provisioning. Use `--name "<new VM name>"` to require an exact name. Setup stops if that name is taken.
+3. **Give your blessing.** Review the host, name, disk SR, release, digest and boot method. Type **YES** to proceed. Setup checks the size and SHA-256, prepares the [firmware](FIRMWARE.md) and runs `xe vm-import`. It verifies the halted VM's disk and DVD, sets host affinity, registers the new UUID with the AHCI launcher and starts the VM. Save the printed `--resume` command.
+4. **Check the console.** Open the printed XO Lite link and let Limine boot C. A brief ATAPI capacity warning or delay can occur when ZealOS checks the empty DVD. Press **Space** to dismiss the spinning logo. At `C:/Home`, enter the following commands separately. Type directly with **Shift** if the console clipboard drops capitals.
 
 ```text
 DriveRep;
@@ -45,7 +46,7 @@ SATARep;
 
 Expect C and D on the hard disk at SATA port 0, a DVD at port 1 and the answer **42**.
 
-**Lost communion with XO Lite?** Wait for the host to report live and enabled, then sign back in. For a fully configured guest, use `./anoint --resume VM_UUID` on the original host to start it or print its console link. If the import stopped partway through, inspect the [partial VM and disks](DESIGN.md#failure-and-recovery) before retrying.
+**Lost communion with XO Lite?** Wait for the host to report live and enabled, then sign back in. For a fully configured guest, run the printed `--resume` command on the original host to start it or print its console link. If the import stopped partway through, inspect the [partial VM and disks](DESIGN.md#failure-and-recovery) before retrying.
 
 ### What travels with the flock?
 

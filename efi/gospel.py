@@ -1,5 +1,4 @@
-"""Resolve a ZealOS ref to a published ISO. Works on Python 2.7 and 3."""
-from __future__ import print_function
+"""Resolve a ZealOS ref to a published ISO."""
 import json
 import re
 import subprocess

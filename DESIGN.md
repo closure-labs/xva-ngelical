@@ -4,6 +4,16 @@
 
 Two things have to happen before ZealOS can see its drives. The [launcher](host/zealos-qemu-wrapper) puts them on SATA, then the [firmware or helper](FIRMWARE.md) wakes up the ports. `anoint` arranges both and leaves XAPI in charge of the VM.
 
+<a name="running-from-github"></a>
+
+## Running from GitHub
+
+The [one-liner](README.md#quick-start) runs [anoint](anoint) from `main` as root. This trusts GitHub and the repository maintainers. The embedded SHA-256 detects a damaged transfer. It comes from the same download, so it cannot authenticate the publisher. To review a fixed revision first, download `anoint` from that commit, inspect it and run `bash anoint`.
+
+Use a terminal on the host with Python 3. The script stages itself in a private directory under `/var/tmp` or your configured `$TMPDIR`. Your shell stays in its original directory, so relative XVA paths still work. Setup keeps a copy for recovery when it configures a new guest. Save the printed `--resume` command and, for ISO installs, the `--finish` command. Both include the full script path and VM UUID.
+
+For automation, run `set -o pipefail` in the calling Bash shell first. This catches a failed download even if `curl` sends no data. Add options after `bash -s --`. Use `--check` to preview or `--amen` to approve provisioning and the next available default name. Specify `--name` if a second run should stop when that name exists.
+
 <a name="what-changed"></a>
 
 ## The two trials · AHCI and ATAPI
@@ -41,10 +51,10 @@ Both boot rites initialize the ports while keeping the ZealOS ISO and kernel unc
 
 ## Anoint the host · Launcher only
 
-Run `./anoint --launcher-only` as root on the target XCP-ng 8.3 host or use this one-liner. It verifies [the script](anoint) and asks for approval before installing the host-wide launcher and running `xe-toolstack-restart`. Use a maintenance window, finish backups and migrations first and keep a separate management shell open. XO Lite may disconnect. A broken launcher can affect other VM starts. Read [rollback](#disable-or-remove) first.
+Run `./anoint --launcher-only` as root on the target XCP-ng 8.3 host or use this [one-liner from GitHub](#running-from-github). Setup asks for approval before installing the host-wide launcher and running `xe-toolstack-restart`. Use a maintenance window, finish backups and migrations first and keep a separate management shell open. XO Lite may disconnect. A broken launcher can affect other VM starts. Read [rollback](#disable-or-remove) first.
 
 ```bash
-d=$(mktemp -d /var/tmp/xva-ngelical.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/c68d70f9f1bc8e386d46da6c53a908019a40622c/anoint -o anoint && echo '3cc084e2896186189fa228a47c499d8281bc079245ed0600da05436f3f5b9f14  anoint' | sha256sum -c - && chmod +x anoint && ./anoint --launcher-only
+curl -fsSL https://raw.githubusercontent.com/closure-labs/xva-ngelical/main/anoint | bash -s -- --launcher-only
 ```
 
 This prepares one host without creating a guest or registering a VM UUID. An identical installation skips the restart. A conflicting launcher stops setup for review.
@@ -98,8 +108,9 @@ The `repent` function cleans temporary files. Partial VMs and disks stay in XO f
 | Symptom | Check |
 | --- | --- |
 | ISO upload failed | Check the share's server-side permissions or pre-stage the matching ISO. If the rolling build changed between requests, rerun to refetch metadata. |
-| Duplicate name or partial build | Inspect the printed VM and VDI UUIDs with `xe vm-list`, `xe vbd-list vm-uuid=VM_UUID` and `xe vdi-list`. Resolve the failed step before retrying. |
-| Console went away | The toolstack restart can interrupt management sessions. Give the pool time to recover. Reconnect to the original host and run `./anoint --resume VM_UUID` only after setup finished configuring the VM and the drop-in is active. |
+| Default name taken | Accept the first free numbered name with **Enter** or type another. If you supplied `--name`, choose a free name for that option. |
+| Partial build | Inspect the printed VM and VDI UUIDs with `xe vm-list`, `xe vbd-list vm-uuid=VM_UUID` and `xe vdi-list`. Resolve the failed step before retrying. |
+| Console went away | The toolstack restart can interrupt management sessions. Give the pool time to recover. Reconnect to the original host and run the printed `--resume` command only after setup finished configuring the VM and the drop-in is active. |
 | No AHCI | Check host placement, exact UUID marker and device model. A clone or restored VM can have a new UUID. |
 | No ATAPI boot drive | Check slots 1 and 2 and disk-first boot order. With stock firmware verify the helper in slot 0. For [per-VM firmware](FIRMWARE.md), verify the local file, override and loader log. |
 | Installer appears after setup | Check `xe vbd-list vm-uuid=VM_UUID type=CD params=empty`. If the guest is back in the installer, avoid repartitioning. Inspect the tray and boot order. |
@@ -150,7 +161,7 @@ When deliberately replacing the tested image, review the build, regenerate the b
 | Automated XVA import on XCP-ng 8.3 | The ZealOS 2.03.122 appliance booted with a single 2 GiB disk, per-VM firmware and an empty DVD. After a full halt, **Start** in XO Lite booted C again. The shell read back the test file, `6*7;` returned 42 and `DriveRep;` showed C and D on SATA 0. The test file was removed. See [appliance tests](XVA.md#what-was-tested). |
 | Firmware staging | `--firmware-only` downloaded and verified the published archive on the host, then reused the verified image. Stock firmware checksums were unchanged. |
 | Standalone preflight on XCP-ng 8.3 | Verified automatic and named SR selection, read-only share detection, reuse of an ISO with a matching digest, and conflict detection for custom launchers. |
-| Offline tests | Both entry points and boot methods, launcher mapping, storage selection, interactive sizes, firmware extraction and digest failures, changed attachments, resume, finish, simulated restart and checksum-pinned quick starts. |
+| Offline tests | Both entry points and boot methods, launcher mapping, storage selection, interactive names and sizes, firmware extraction and digest failures, changed attachments, resume, finish, simulated restart and streamed quick starts. |
 
 The early ISO and native import tests used a temporary UUID rule, private state paths and adjusted launcher conflict checks to coexist with an existing custom launcher. The unmodified preflight stopped at that conflict. The native import brought in a new VM UUID and passed two disk boots and a file persistence check.
 

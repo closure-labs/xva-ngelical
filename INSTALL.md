@@ -7,21 +7,22 @@ Use this route to choose the system disk size, run the installer yourself or try
 
 ## Prepare the host
 
-As root on the target XCP-ng 8.3 host, run `./anoint --iso` if you already have the [verified script](anoint). Otherwise copy this line. It verifies the script, then selects the latest official ZealOS ISO.
+Run this as root on the target XCP-ng 8.3 host with Python 3. It runs [anoint from main](DESIGN.md#running-from-github) and selects the latest official ZealOS ISO. If you already have the script, use `./anoint --iso`.
 
 ```bash
-d=$(mktemp -d /var/tmp/xva-ngelical.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/c68d70f9f1bc8e386d46da6c53a908019a40622c/anoint -o anoint && echo '3cc084e2896186189fa228a47c499d8281bc079245ed0600da05436f3f5b9f14  anoint' | sha256sum -c - && chmod +x anoint && ./anoint --iso
+curl -fsSL https://raw.githubusercontent.com/closure-labs/xva-ngelical/main/anoint | bash -s -- --iso
 ```
 
 - **Preview first.** Append `--check` to see the host, release, [boot method](FIRMWARE.md) and storage before provisioning. The preview cannot test write access, reserve space or verify boot.
 - **Choose an earlier gospel.** Append `--gospel REF` to the ISO command. Use an upstream tag, branch or full commit SHA with a [published ISO](BUILD.md#build-options). A branch can move. For a particular appliance instead, use its [XVA release tag](XVA.md#choose-a-release).
+- **Name the guest.** If `ZealOS` is taken, setup offers `ZealOS 2`, then `ZealOS 3` and so on, skipping names in use. Press **Enter** to accept or type your own. `--check` previews the suggestion and `--amen` accepts it. An explicit `--name` must be free.
 - **Give your blessing.** Review the plan and type **YES**. Save the script path, VM UUID and XO Lite link. The script verifies the ISO size and SHA-256 against GitHub metadata, registers the ISO and starts the installer.
 
 <a name="storage-selection"></a>
 
 ## The Sermon on the Mount Point · Storage
 
-You need the stock **Other install media** template, an attached disk SR and an ISO library. Allow space for the ISO, disk, storage overhead and any [EFI helper](FIRMWARE.md#how-setup-chooses-the-boot-method). To see names and UUIDs first, append `--list-srs` to the [default one-liner](README.md#quick-start). From its download directory, use exact labels in quotes. Replace the placeholders before running the preview.
+You need the stock **Other install media** template, an attached disk SR and an ISO library. Allow space for the ISO, disk, storage overhead and any [EFI helper](FIRMWARE.md#how-setup-chooses-the-boot-method). To see names and UUIDs, replace `--iso` in the command above with `--list-srs`. For the preview, quote the exact labels. Use the options below after `bash -s --` or run a local copy as shown.
 
 ```bash
 ./anoint --iso --check --iso-sr "<ISO SR label>" --disk-sr "<disk SR label>"
@@ -71,10 +72,6 @@ Wait for both C and D. Large files can take several minutes. **Leave Reboot Now 
 
 ## Exodus · Eject the ISO
 
-Only at **Reboot Now**, after both copies and bootloader setup have finished, return to the host shell. Use the exact command printed by setup, replacing the placeholder below with the new VM's UUID.
-
-```bash
-./anoint --finish VM_UUID
-```
+Only at **Reboot Now**, after both copies and bootloader setup have finished, return to the host shell. Copy the printed `--finish` command. It includes the saved script's full path and the new VM's UUID.
 
 This **force-stops the VM** after you type **YES**. The script cannot see the guest prompt. It ejects the ISO, checks the empty tray and cold-starts the guest on the same host. Keep the original slot assignments and the empty DVD drive. Follow the [disk-boot checks](XVA.md#import-and-start) at `C:/Home`.
