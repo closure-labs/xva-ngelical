@@ -1,10 +1,16 @@
-# Per-VM Xen firmware on XCP-ng 8.3
+<a name="per-vm-xen-firmware-on-xcp-ng-83"></a>
 
-The [quick start](README.md#quick-start) and [XVA import](XVA.md) automatically prepare Xen OVMF firmware for each new ZealOS VM on supported hosts. **You can skip manual staging.** The firmware initializes the SATA ports, so the VM needs just one system disk and a DVD drive. Both boot methods still require the XVA-ngelical AHCI launcher. This experimental setup uses third-party firmware. Keep Secure Boot off for this guest.
+# The first rite · Per-VM Xen firmware on XCP-ng 8.3
+
+**You can usually skip manual firmware staging.** During the [XVA quick start](README.md#quick-start) or a [fresh ISO installation](INSTALL.md), `anoint` stages Xen OVMF on supported hosts. The firmware initializes the SATA ports so the VM needs just one system disk and a DVD drive. The fallback rite uses an EFI helper disk. Both need the XVA-ngelical AHCI launcher.
+
+This experimental setup uses third-party firmware. **Keep Secure Boot off for this guest.** For another host in the pool, go straight to [staging](#2-stage-one-file-on-the-target-host). To check a running guest, skip to [cold-start verification](#4-verify-the-cold-start).
 
 **[Verified on XCP-ng 8.3](DESIGN.md#what-was-tested)** with ZealOS 2.03.122, a 2 GiB system disk and the exact Fedora image below. The guest installed to C and D, booted from disk twice with the DVD empty and retained a test file across a cold start. The installer can spend several minutes copying a single file on each partition.
 
-## How setup chooses the boot method
+<a name="how-setup-chooses-the-boot-method"></a>
+
+## A question of discernment · Choosing the boot method
 
 [XCP-ng's firmware loader](https://github.com/xcp-ng-rpms/xen/blob/8.3/SOURCES/xenguest.patch#L1752-L1847) accepts a filename beside the default OVMF image and refuses symlinks. Setup checks the pool's `platform_filter` restriction through XAPI and looks for both `platform/ovmf-override` and `/usr/share/edk2/OVMF-release.fd` in the installed `/usr/libexec/xen/bin/xenguest`. This is a preliminary compatibility check. [Verify the actual boot](#4-verify-the-cold-start) in XO.
 
@@ -15,11 +21,15 @@ The [quick start](README.md#quick-start) and [XVA import](XVA.md) automatically 
 | `--ovmf-override zealous-xen-20261117-3.fc45.fd` | Require the tested image. Download it if missing. Stop if the override is unavailable. |
 | `--ovmf-override FILENAME` with another filename | Require a file already staged in `/usr/share/edk2`. Supply a simple filename without a path. Verify the displayed SHA-256 against a trusted source before confirming. Setup records the digest for later checks. |
 
-Choose at most one boot flag. For an ISO installation, `./anoint --check` previews the decision without downloading or staging firmware. The script stops on an uncertain compatibility result, download failure or failed integrity check. Existing VMs retain their original boot layout.
+Choose at most one boot flag. For an ISO installation, `./anoint --iso --check` previews the decision without downloading or staging firmware. The script stops on an uncertain compatibility result, download failure or failed integrity check. Existing VMs retain their original boot layout.
 
-## What setup downloads
+<a name="what-setup-downloads"></a>
 
-After confirmation, setup fetches the [XVA-ngelical firmware archive](https://github.com/closure-labs/xva-ngelical/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz) over HTTPS if the tested file is missing. It verifies the archive SHA-256, extracts just the named `.fd` into a private directory, checks its SHA-256, and publishes it under `/usr/share/edk2` with mode 0644. It verifies the installed file again. Setup reuses an existing verified copy and never overwrites a file. Vendor firmware stays in place.
+## The three seals · Downloads and checksums
+
+Each file has its own SHA-256. The first belongs to the original Fedora RPM for workstation checks. The host uses the last two.
+
+After confirmation, `anoint` fetches the [firmware archive](https://github.com/closure-labs/xva-ngelical/releases/download/firmware-20261117-3.fc45/zealous-xen-20261117-3.fc45.tar.gz) over HTTPS if the tested file is missing. It verifies the archive, extracts just the named `.fd` into a private directory, checks its digest and publishes it under `/usr/share/edk2` with mode 0644. It verifies the installed file again. Setup reuses an existing verified copy and never overwrites a file. Vendor firmware stays in place.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -29,12 +39,12 @@ After confirmation, setup fetches the [XVA-ngelical firmware archive](https://gi
 
 ## 1. Extract and verify on a workstation
 
-This optional step lets you verify the original Fedora package or prepare a host without access to GitHub. For automatic staging alone, skip to [step 2](#2-stage-one-file-on-the-target-host).
+This optional step lets you trace the firmware back to the original Fedora package or prepare a host without access to GitHub. For automatic staging alone, skip to [step 2](#2-stage-one-file-on-the-target-host).
 
 Use a Linux workstation with Bash, GNU coreutils, curl and a zstd-capable `bsdtar` (provided by `libarchive-tools` on Debian and Ubuntu). No root access is required. Keep the Fedora RPM off dom0. From a checkout, run `bash tools/fetch-xen-ovmf.sh`. Without a checkout, run this pinned command in a fresh directory.
 
 ```bash
-curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/24389cc6ef4830327cc5cbd48c31d95468e50774/tools/fetch-xen-ovmf.sh -o fetch-xen-ovmf.sh && echo '2ca24ff1f6fb1443196f9fadf8c53636cd6a85345a20eb46a284588523d361e8  fetch-xen-ovmf.sh' | sha256sum -c - && bash fetch-xen-ovmf.sh
+curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/c68d70f9f1bc8e386d46da6c53a908019a40622c/tools/fetch-xen-ovmf.sh -o fetch-xen-ovmf.sh && echo '2ca24ff1f6fb1443196f9fadf8c53636cd6a85345a20eb46a284588523d361e8  fetch-xen-ovmf.sh' | sha256sum -c - && bash fetch-xen-ovmf.sh
 ```
 
 Check the extracted files before copying.
@@ -54,10 +64,10 @@ The script checks hashes. For an independent signature check, use a workstation 
 To prepare an additional host or check an existing copy, run this command as root on that host. It verifies the setup script and runs `--firmware-only`. This mode requires override support and asks for confirmation before staging a missing file. It leaves the launcher, VMs and storage repositories untouched and requires no toolstack restart.
 
 ```bash
-d=$(mktemp -d /var/tmp/xva-ngelical.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/24389cc6ef4830327cc5cbd48c31d95468e50774/anoint -o anoint && echo 'fc2d80518f4b0f5ac583fc2eb7c0f80b0b7fc5e548697f74060e2227be00120d  anoint' | sha256sum -c - && chmod +x anoint && ./anoint --firmware-only
+d=$(mktemp -d /var/tmp/xva-ngelical.XXXXXXXX) && cd "$d" && curl -fsSL --proto '=https' https://raw.githubusercontent.com/closure-labs/xva-ngelical/c68d70f9f1bc8e386d46da6c53a908019a40622c/anoint -o anoint && echo '3cc084e2896186189fa228a47c499d8281bc079245ed0600da05436f3f5b9f14  anoint' | sha256sum -c - && chmod +x anoint && ./anoint --firmware-only
 ```
 
-With a verified script already present, run `./anoint --firmware-only`. To skip the confirmation, append `--amen` (also `--yes` or `-y`). Look for `Verified firmware` and the full path. XAPI does not copy files between hosts. Follow the [pool checklist](DESIGN.md#pool-cold-starts) for the launcher and the VM's host-specific configuration.
+If the verified script is already present, run `./anoint --firmware-only`. To give your assent in advance, append `--amen` (also `--yes` or `-y`). Check the verified firmware path. Each host needs its own copy. Follow the [pool checklist](DESIGN.md#pool-cold-starts) for the launcher and the VM's host-specific configuration.
 
 ### Manual staging from a workstation
 
@@ -102,28 +112,28 @@ Expect a regular file, root ownership, mode 644, one link and an OK hash. Once v
 
 ## 3. Create a managed VM
 
-Follow the [quick start](README.md#quick-start) for an ISO installation or [import the appliance](XVA.md). The first installation of the AHCI launcher runs `xe-toolstack-restart` and can briefly disconnect XO. Use a maintenance window. Setup stops if it finds a conflicting custom launcher.
+Run `./anoint` to [import the latest validated appliance](XVA.md) or follow the [fresh ISO installation guide](INSTALL.md). The first installation of the AHCI launcher runs `xe-toolstack-restart` and can briefly disconnect XO. Use a maintenance window. Setup stops if it finds a conflicting custom launcher.
 
-To require the tested firmware for an ISO installation, use the following commands in the verified script directory. Add the same [storage options](README.md#storage-selection) to both lines if needed.
+To require the tested firmware for an ISO installation, use the following commands in the verified script directory. Add the same [storage options](INSTALL.md#storage-selection) to both lines if needed.
 
 ```bash
 fw=zealous-xen-20261117-3.fc45.fd
-./anoint --check --ovmf-override "$fw"
-./anoint --ovmf-override "$fw"
+./anoint --iso --check --ovmf-override "$fw"
+./anoint --iso --ovmf-override "$fw"
 ```
 
-In firmware mode, setup sets `platform:ovmf-override` through XAPI, leaves slot 0 unused, and attaches the system disk to slot 1 and DVD to slot 2. For an ISO installation, follow [the guest prompts](README.md#continue-in-xo-lite) and use the printed `--finish` command at **Reboot Now**. The XVA already contains an installed system. Leave the DVD attached with its tray empty for disk boot. Both `--finish` and `--resume` use the saved device and firmware records without downloading firmware or changing layouts.
+In firmware mode, setup sets `platform:ovmf-override` through XAPI, leaves slot 0 unused, and attaches the system disk to slot 1 and DVD to slot 2. For an ISO installation, follow [the guest prompts](INSTALL.md#continue-in-xo-lite) and use the printed `--finish` command at **Reboot Now**. The XVA already contains an installed system. Leave the DVD attached with its tray empty for disk boot. Both `--finish` and `--resume` use the saved device and firmware records without downloading firmware or changing layouts.
 
 ## 4. Verify the cold start
 
-To inspect the configuration, set `vm` to the new VM's UUID and run the following commands.
+Seek three witnesses to the boot. First, ask XAPI what it requested. Set `vm` to the new VM's UUID.
 
 ```bash
 xe vm-param-get uuid="$vm" param-name=platform param-key=ovmf-override
 xe vbd-list vm-uuid="$vm" params=userdevice,type,mode,empty
 ```
 
-Confirm the filename, one disk and an empty CD. On the host running the VM, look up its current domain ID. XenStore should print the firmware filename and the loader log should show the full path. Domain IDs can be reused, so also check the timestamp.
+Confirm the filename, one disk and an empty CD. Second, ask Xen what it loaded. On the host running the VM, look up its current domain ID. XenStore should print the firmware filename and the loader log should show the full path. Domain IDs can be reused, so also check the timestamp.
 
 ```bash
 fw=zealous-xen-20261117-3.fc45.fd
@@ -132,9 +142,11 @@ test "$(xenstore-read "/local/domain/$domid/vm")" = "/vm/$vm" && xenstore-read "
 grep -F "xenguest-$domid-build" /var/log/daemon.log | grep -F "Loaded OVMF from /usr/share/edk2/$fw" | tail -n 1
 ```
 
-The guest console is the final check. Let Limine boot the default C entry. Dismiss the splash if necessary. Run `DriveRep;` at `C:/Home` to confirm C and D and `2+2;` to confirm an interactive shell. Type the plus sign directly if the XO clipboard drops it. A stored platform key or running power state alone cannot prove disk boot.
+Finally, let the guest testify. Open XO Lite and let Limine boot the default C entry. Dismiss the splash if necessary. Run `DriveRep;` at `C:/Home` to confirm C and D. Enter `2+2;` and check for 4. Type the plus sign directly if the XO clipboard drops it. A stored platform key or running power state alone cannot prove disk boot.
 
-## Troubleshooting and removal
+<a name="troubleshooting-and-removal"></a>
+
+## Penance and repair · Troubleshooting and removal
 
 - **Override unavailable.** Keep the pool setting intact. Use the default fallback or choose `--efi-helper` for a new VM. If the restriction query fails or returns an ambiguous result, check XAPI connectivity and the pool restrictions. A missing or unusable loader, stock firmware or firmware directory requires host repair before either boot method can run.
 - **Download failed.** Check HTTPS access to GitHub release assets, then retry. For a host without access, use steps 1 and 2 to stage the image manually.

@@ -1,73 +1,91 @@
-# Native ZealOS appliance for XCP-ng 8.3
+# Anoint a ZealOS appliance on XCP-ng 8.3
 
-[Download the pinned XVA](https://github.com/closure-labs/xva-ngelical/releases/download/zealos-2.03.122-xva1/zealos-2.03.122-xcp-ng-8.3.xva) · [Checksums and notices](https://github.com/closure-labs/xva-ngelical/releases/tag/zealos-2.03.122-xva1) · [One-line deployment](README.md#import-the-installed-xva)
+[One-line setup](README.md#quick-start) · [Releases](https://github.com/closure-labs/xva-ngelical/releases) · [Build your own](BUILD.md)
 
-The pinned release is a clean installation of ZealOS 2.03.122 with Limine 12.11.3, packaged before the first hard disk boot. It has one vCPU, 1 GiB fixed RAM, a 2 GiB disk with C and D, a read-only empty DVD drive and no network adapter. It uses UEFI with Secure Boot off. The guest agent is [optional](agent/README.md).
+**The short service** takes you straight to `C:/Home`. Follow the one-line setup or run `./anoint` if you already have the verified script. ZealOS is installed on the disk. Leave the DVD empty and skip the installer and `--finish`.
 
-**Importing the XVA alone does not prepare the host.** Native XVA carries the installed disk, VM settings and firmware filename. The Xen loader reads the actual firmware from the local host. ZealOS also needs an AHCI controller. XVA-ngelical installs a host-wide Xenopsd launcher and opts in the new VM by UUID. Each host that may run the VM needs [separate preparation](DESIGN.md#pool-cold-starts).
+The appliance comes with one vCPU, 1 GiB of fixed RAM, a 2 GiB disk with C and D, and no network adapter. It uses UEFI with Secure Boot off. The [guest agent](agent/README.md) is optional. For a different disk size, choose a [fresh ISO install](INSTALL.md).
 
-## Choose a release
+> [!WARNING]
+> **Experimental lab use only.** The first installation changes the host-wide Xenopsd launcher and runs `xe-toolstack-restart`. Management sessions can drop and a broken launcher can affect other VM starts. Finish backups, exports and migrations, open a separate management shell and review [rollback](DESIGN.md#disable-or-remove) before your maintenance window.
 
-- **Rolling** — [Deploy the latest automated XVA](README.md#latest-automated-xva) with `./anoint --xva latest`. Setup checks the first 100 [releases](https://github.com/closure-labs/xva-ngelical/releases), filters by the automated tag format and selects the newest public, non-prerelease build by publication time. It requires a single uploaded XVA with a matching repository URL, a valid size and a GitHub SHA-256. If metadata is missing or ambiguous, setup stops. The selected download is fixed before the confirmation prompt. This mode needs Python 2.7 or 3 on dom0.
-- **Pinned** — `./anoint --xva release` downloads the original 2.03.122 appliance and checks its size and SHA-256 against the values embedded in the script. The fixed hashes and manual example below refer to this release only.
-- **Local file** — `./anoint --xva zealos.xva` accepts a local copy of either release, even if renamed. The original pinned appliance can be verified offline. Any other file must match the latest automated release by size and SHA-256, which requires access to GitHub metadata. The older `--import-xva FILE` spelling still accepts only the pinned appliance.
+<a name="choose-a-release"></a>
 
-All three commands use the same VM layout and host preparation. Every automated release includes `BUILD.json` with the exact upstream revision, ISO digest, OS and Limine versions, guest disk digest and XVA digest. For [an independent check](BUILD.md#verify-a-published-build), use the matching release files together. A new ISO may be available before its automated XVA passes validation.
+## Choose a release · The gospel according to GitHub
 
-## Import and start
+Run one of these on the **XCP-ng host that will run the guest** as root. Each command uses GitHub release metadata, including when the XVA is already on disk. Allow HTTPS to GitHub and have Python 2.7 or 3 on dom0.
 
-Use the [automated](README.md#latest-automated-xva) or [pinned](README.md#import-the-installed-xva) one-liner on the target host. If you have the verified `anoint` executable already, use one of these alternatives as root. Review the experimental [launcher and rollback procedure](DESIGN.md#disable-or-remove) first. The first launcher installation runs `xe-toolstack-restart` and briefly interrupts management access. An existing custom launcher will stop setup for review.
+| Your choice | Command |
+| --- | --- |
+| Preview the latest appliance and destination | `./anoint --check` |
+| Import the latest validated build | `./anoint` or `./anoint --xva latest` |
+| Import a specific published build | `./anoint --gospel "<XVA tag>"` |
+| Use a local copy of the latest build | `./anoint --xva ./zealos.xva` |
+| Use a local copy of an older build | `./anoint --xva ./zealos.xva --gospel "<XVA tag>"` |
 
-**From GitHub**, download the pinned appliance and use the pool's default disk SR if available.
+**Latest** means the newest published automated XVA. Drafts, prereleases, firmware and agent releases are outside this congregation. A newer upstream ISO may still be undergoing [Ascension](BUILD.md). Use `./anoint --iso` for the latest upstream installer or `./anoint --iso --gospel REF` for an [upstream revision with a published ISO](BUILD.md#build-options).
 
-```bash
-./anoint --xva release
+**To return to an earlier edition**, copy its full tag from [Releases](https://github.com/closure-labs/xva-ngelical/releases). Automated tags start with `xva-auto-` followed by the ISO's 64 lowercase SHA-256 digits. Older appliance tags use `zealos-X.Y.Z-xvaN`. Use the exact tag even if you renamed the file. A missing release or failed check stops the import. Setup never silently switches to another edition.
+
+The release must have one uploaded XVA with a valid filename, repository URL, byte count and SHA-256. The publisher and GitHub supply both the artifact and its expected digest. For an independent disk check, see [Verify or rebuild](#verify-or-rebuild-the-appliance).
+
+<a name="import-and-start"></a>
+
+## Import and start · First boot
+
+1. **Choose a home.** Run `./anoint --list-srs` to see storage repositories (SRs). Use the pool default if available or append `--disk-sr "<disk SR label>"` to your import command. Use a UUID if names collide. You can also append `--name "<new VM name>"`. Allow space on dom0 for a temporary copy of the XVA and on the SR for the 2 GiB disk plus overhead. No ISO library or template is required.
+2. **Give your blessing.** Review the host, disk SR, release, digest and boot method. Type **YES** to proceed. Setup checks the size and SHA-256, prepares the [firmware](FIRMWARE.md) and runs `xe vm-import`. It verifies the halted VM's disk and DVD, sets host affinity, registers the new UUID with the AHCI launcher and starts the VM. Save the VM UUID and script path.
+3. **Check the console.** Open the printed XO Lite link and let Limine boot C. A brief ATAPI capacity warning or delay can occur when ZealOS checks the empty DVD. Press **Space** to dismiss the spinning logo. At `C:/Home`, enter the following commands separately. Type directly with **Shift** if the console clipboard drops capitals.
+
+```text
+DriveRep;
+SATARep;
+6*7;
 ```
 
-**From a local download**, use the exact release file and optionally choose the destination by label or UUID.
+Expect C and D on the hard disk at SATA port 0, a DVD at port 1 and the answer **42**.
 
-```bash
-./anoint --xva ./zealos-2.03.122-xcp-ng-8.3.xva --disk-sr "<disk SR label>" --name "<new VM name>"
-```
+**Lost communion with XO Lite?** Wait for the host to report live and enabled, then sign back in. For a fully configured guest, use `./anoint --resume VM_UUID` on the original host to start it or print its console link. If the import stopped partway through, inspect the [partial VM and disks](DESIGN.md#failure-and-recovery) before retrying.
 
-1. Review the host, destination SR, boot method and digest. Type **YES** to proceed. The script uses a private temporary copy of the XVA. Allow room for the 31 MiB download on dom0 and a full 2 GiB virtual disk plus overhead on the SR. No ISO SR or template is needed.
-2. The script checks the exact size and SHA-256, prepares the [firmware](FIRMWARE.md), and calls `xe vm-import`. It requires one new halted VM and verifies the dedicated disk and empty tray. It sets host affinity, registers the new UUID, prepares the launcher and starts the VM on that host.
-3. Follow the printed XO Lite console link. Let Limine boot C. Press Space if the screen saver is active. Run `DriveRep;` at `C:/Home` for C and D, then `6-2;` for 4. A transient capacity warning or delay while probing the empty DVD is expected. Leave its tray empty. If the console clipboard drops characters, type commands directly and check the spelling before pressing Enter. The installer and `--finish` are unnecessary.
-4. Keep the script path and VM UUID. If disconnected after configuration, run `./anoint --resume VM_UUID` on the same host. Inspect any partial import in XO before retrying. Setup leaves partially created objects available for inspection.
+### What travels with the flock?
 
-To select stock XCP-ng firmware, append `--efi-helper`. Setup removes the imported override and adds the bundled read-only 8 MiB helper in slot 0. The same layout is selected automatically when the pool filters platform keys or the loader lacks the expected override support. A failed download or hash check stops setup. For disconnected use, bring the verified script and **original pinned XVA** and either [pre-stage the firmware](FIRMWARE.md#manual-staging-from-a-workstation) or choose the helper.
+The XVA carries the installed disk, VM settings and firmware **filename**. Each [eligible host](DESIGN.md#pool-cold-starts) needs the launcher, the guest's UUID marker and, for per-VM firmware, the matching local firmware file. Affinity alone cannot guarantee placement.
 
-For a different disk size or an upstream build that has no validated XVA yet, use the [ISO installer](README.md#quick-start). Existing VDIs are never resized.
+If the pool filters platform keys or the loader lacks override support, setup uses stock firmware, clears the imported override and attaches the read-only 8 MiB EFI helper in slot 0. Append `--efi-helper` to choose this path explicitly. Download and verification errors stop setup.
 
-## Native import by hand
+<a name="native-import-by-hand"></a>
 
-This alternative is for operators who manage host configuration separately. Use it **instead of** the automatic import. Keep the new VM halted until the host is ready. Do not request preservation of source identities.
+## Native import by hand · The long service
 
-1. On a supported target host, run `./anoint --firmware-only` and then `./anoint --launcher-only` during a maintenance window. Both should complete successfully. The manual steps below use per-VM firmware.
-2. Choose a disk SR using `./anoint --list-srs`. Set `sr` to its UUID. In the directory containing the downloaded file, run this block. Record the new VM UUID.
+Use this **alternative** only if you manage host registration yourself. The steps below require per-VM firmware. If you've already used the automatic import, stop here. Repeating the import creates another VM.
+
+1. Prepare the host during the maintenance window. Run `./anoint --firmware-only` followed by `./anoint --launcher-only`. Stop if either fails. The XVA itself cannot install either component.
+2. Download the XVA from your chosen release into a private directory and save it there as `zealos.xva`. Set `xva_sha` to the **XVA asset's** 64-digit SHA-256 from GitHub. The digest in the automated release tag belongs to the **ISO**. Set `sr` to the disk SR UUID from `./anoint --list-srs`. Run this in Bash from the download directory. Keep the new VM halted and record its new UUID.
 
    ```bash
-   image=zealos-2.03.122-xcp-ng-8.3.xva
-   printf '%s  %s\n' 84c66f3123034a4d6a6ddff8c6a843fd1f3dbc96f95cf9061d1c06dd9c196587 "$image" | sha256sum -c - &&
-     vm=$(xe vm-import filename="$PWD/$image" sr-uuid="${sr:?set sr first}") &&
+   unset vm
+   image="$PWD/zealos.xva"
+   [[ ${xva_sha:-} =~ ^[0-9a-f]{64}$ && -f $image && ! -L $image ]] &&
+     printf '%s  %s\n' "$xva_sha" "$image" | sha256sum -c - &&
+     vm=$(xe vm-import filename="$image" sr-uuid="${sr:?set sr first}") &&
      echo "$vm"
    ```
 
-3. Verify this is the new halted VM with UEFI, `qemu-upstream-compat`, `ovmf-override: zealous-xen-20261117-3.fc45.fd`, one RW disk in slot 1, an empty RO CD in slot 2 and nothing in slot 0. Stop if anything differs.
+3. Check the returned UUID, halted state, UEFI, `qemu-upstream-compat` and the [staged firmware filename](FIRMWARE.md#4-verify-the-cold-start) in `ovmf-override`. Expect only a writable disk in slot 1 and an empty read-only CD drive in slot 2. **Stop if anything differs.**
 
    ```bash
    xe vm-list uuid="${vm:?}" params=uuid,name-label,power-state,HVM-boot-params,platform
    xe vbd-list vm-uuid="$vm" params=userdevice,type,mode,empty,vdi-uuid
    ```
 
-4. On the prepared host, register only the newly imported VM. Run this block after checking its identity and attachments. The file creation refuses to overwrite an existing marker.
+4. Register only this new VM on the prepared host. The following block refuses an existing marker, sets affinity and starts the guest on this host.
 
    ```bash
    (
      set -eu
      . /etc/xensource-inventory
      [[ $vm =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
-     [[ $(xe vm-list uuid="$vm" is-control-domain=false is-a-template=false power-state=halted --minimal) == "$vm" ]]
+     [[ $(xe vm-list uuid="$vm" is-control-domain=false is-a-template=false is-a-snapshot=false power-state=halted --minimal) == "$vm" ]]
      marker=/etc/zealous/vms/$vm
      [[ ! -e $marker && ! -L $marker ]]
      umask 022
@@ -77,42 +95,34 @@ This alternative is for operators who manage host configuration separately. Use 
    )
    ```
 
-Use the [cold boot checks](FIRMWARE.md#4-verify-the-cold-start) and the XO console. Manual import does not generate a local `.devices` record. Use XO or `xe` for subsequent starts on the prepared host. Running the automated import afterward would create another VM.
+Check the [firmware and cold start](FIRMWARE.md#4-verify-the-cold-start) and use the [guest console checks](#import-and-start). Manual import creates no local `.devices` record. Use XO or `xe` on a prepared host for subsequent starts.
 
-## What was tested
+<a name="what-was-tested"></a>
 
-On XCP-ng 8.3, a native export and re-import through `xe` preserved the per-VM firmware filename and allocated a new UUID. The release XVA then passed two disk boots with the DVD empty. The loader log confirmed the selected OVMF file on both boots. A file written at `C:/Home` survived the second start.
+## Testimony from XCP-ng 8.3
 
-A second import downloaded the published XVA from GitHub with `--efi-helper`. The override was removed, Xen loaded stock `OVMF-release.fd` and the read-only helper reported `ZealOS SATA ready`. Both cold starts reached the desktop with the DVD empty. `DriveRep;` listed C and D and `2+2;` returned 4.
+- **Automated XVA.** An imported release reached the ZealOS shell with per-VM firmware, one 2 GiB disk and an empty DVD. After a full power-off, **Start** in XO Lite booted C again. The shell read back a test file, returned 42 for `6*7;` and listed both FAT32 partitions. The test file was removed.
+- **Native import.** An export and re-import through `xe` preserved the firmware filename and assigned a new UUID. The Xen loader log confirmed the selected OVMF file on two disk boots.
+- **EFI helper.** A separate import with `--efi-helper` cleared the override. Xen loaded stock firmware and the helper reported `ZealOS SATA ready`. Two cold starts reached the desktop with the DVD empty. Automatic fallback conditions were tested offline. See [test scope](DESIGN.md#what-was-tested).
 
-Automatic selection for a filtered pool or a loader without override support was tested offline. The live tests used isolated UUID markers alongside an existing launcher. See [test scope](DESIGN.md#what-was-tested).
+### What happened in the OVA tests?
 
-For comparison, a firmware-only tar named `.ova` and two OVF appliances with a blank VMDK, one with an extra referenced firmware file and override property, all returned a premature end-of-file error from `xe vm-import` on the tested host. The [upstream XO importer](https://github.com/vatesfr/xen-orchestra/blob/fc9e1008adfc4cbd771311d1fa6369379bd9ceac/packages/xo-server/src/xapi/index.mjs#L774-L888) was also exercised locally with a simulated XAPI endpoint. The two OVF cases produced the same device and platform requests and converted disk contents. Neither staged firmware. This was a code-level XO test. The full XO web UI was not tested. See [XCP-ng import formats](https://docs.xcp-ng.org/vms/import-export/#formats).
+A firmware-only tar named `.ova` and two OVF appliances with blank VMDKs all produced premature end-of-file errors from `xe vm-import` on the tested host. One OVF included a firmware file and override property. A local test of the [XO importer](https://github.com/vatesfr/xen-orchestra/blob/fc9e1008adfc4cbd771311d1fa6369379bd9ceac/packages/xo-server/src/xapi/index.mjs#L774-L888) with a simulated XAPI endpoint produced the same devices, platform settings and disk contents for both OVFs. Neither staged firmware. The test covered the importer code only. See [XCP-ng import formats](https://docs.xcp-ng.org/vms/import-export/#formats).
 
-## Verify or rebuild the appliance
+<a name="verify-or-rebuild-the-appliance"></a>
 
-For an end-to-end build from the latest ISO, use [Packer and GitHub Actions](BUILD.md). The remaining instructions describe the original fixed release and low-level packaging tools.
+## Verify or rebuild the appliance · The order of Packer
 
-| Component | SHA-256 |
-| --- | --- |
-| Upstream `ZealOS-BSD2-UEFI-2026-12-08-06_48_32.iso` | `b6d2d5f3e553312acde220b926e3e641464c60cfad1add71568c5583537b3ef6` |
-| Installed 2 GiB raw disk | `cafe0aeeddc09a1c4cd476d39e794fcbdaca2ac1dd2af1ddaff49eac01e20f17` |
-| Release XVA, 32,093,332 bytes | `84c66f3123034a4d6a6ddff8c6a843fd1f3dbc96f95cf9061d1c06dd9c196587` |
+Use [Packer and GitHub Actions](BUILD.md) for a complete build. For an existing automated release, download its XVA, `BUILD.json`, `SHA256SUMS` and `NOTICES.txt` together. The [verification guide](BUILD.md#verify-a-published-build) shows how to check the files, restore the disk, inspect both partitions and boot a disposable overlay. Compare each image to its own manifest. Timestamps and generated binaries can differ between installs.
 
-Run these optional checks from a checkout on a Linux workstation with Python 3.10+ and libxxhash. Put the three release assets together in the working directory. The outer hash covers the entire file. The builder checks the fixed XAPI metadata, native XXH64 records and SHA-256 of the reconstructed disk.
+For a low-level rebuild on a Linux workstation, use Python 3.10+ and libxxhash. Start with a new zero-filled 2 GiB raw disk and the verified ISO. Configure QEMU with Q35, x86-64 UEFI, one CPU, 1 GiB RAM, standard VGA with 16 MiB and no NIC. Attach only the disk on SATA 0 and the read-only ISO on SATA 1. Complete a [fresh installation](INSTALL.md#continue-in-xo-lite) and quit QEMU at **Reboot Now** before the first installed boot.
 
-```bash
-sha256sum -c SHA256SUMS
-python3 tests/xva.py
-python3 tools/build-xva.py --verify zealos-2.03.122-xcp-ng-8.3.xva --disk-sha256 cafe0aeeddc09a1c4cd476d39e794fcbdaca2ac1dd2af1ddaff49eac01e20f17
-```
-
-For a fresh build, start with a new, zero-filled 2 GiB raw image and the verified ISO. The release used QEMU 11.1.1, Q35, x86-64 UEFI, one CPU, 1 GiB RAM, standard VGA with 16 MiB, and no NIC. Attach only the raw image as SATA 0 and the read-only ISO as SATA 1. Choose a [new VM installation](README.md#continue-in-xo-lite). After C and D finish, quit QEMU at **Reboot Now** before the first installed boot. Keep the base image read-only and use disposable overlays for testing.
-
-Inspect the raw disk independently and record its SHA-256 as `disk_sha`. Fresh installations can differ in timestamps and generated binaries. The [builder](tools/build-xva.py) generates metadata from fixed values and preserves every guest sector, including unused space. Never publish a used disk or a raw host export. Use the following command with a new output path.
+Set `version` to the ZealOS version from the matching source revision and `disk_sha` to the independently recorded SHA-256 of the clean raw image. From the checkout, use a new output path.
 
 ```bash
-python3 tools/build-xva.py --raw system.img --disk-sha256 "${disk_sha:?}" --output fresh.xva
+python3 tools/audit-disk.py --disk system.img --version "${version:?set version first}" &&
+  python3 tools/build-xva.py --raw system.img --version "$version" \
+    --disk-sha256 "${disk_sha:?set disk_sha first}" --output fresh.xva
 ```
 
-The result is a compressed native XVA with `ova.xml`, sparse 1 MiB disk blocks and XXH64 records. A new build requires independent import and boot tests and its own size and digest pins. Preserve [NOTICES.txt](https://github.com/closure-labs/xva-ngelical/releases/download/zealos-2.03.122-xva1/NOTICES.txt) with any redistribution. It includes notices for [ZealOS](https://github.com/Zeal-Operating-System/ZealOS/tree/15c29eb0c8d1b121ca15d1eca483342b0a2fbffe) and [Limine](https://github.com/Limine-Bootloader/Limine/blob/v12.11.3/3RDPARTY.md). Firmware is [distributed separately](FIRMWARE.md#origin-and-license-notices).
+The [builder](tools/build-xva.py) writes a compressed XVA with `ova.xml`, sparse 1 MiB disk blocks and XXH64 records. It preserves every guest sector, including unused space. **Never publish a used disk or raw host export.** Keep the clean image read-only, test a restored copy, verify the import and distribute the matching ZealOS and Limine notices with the appliance. [Firmware has separate notices](FIRMWARE.md#origin-and-license-notices).

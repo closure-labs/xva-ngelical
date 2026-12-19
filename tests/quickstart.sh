@@ -5,11 +5,18 @@ cd "$(dirname "$0")/.."
 repo=$PWD
 box=$(mktemp -d)
 trap 'rm -rf -- "$box"' EXIT
-mapfile -t cmds < <(grep -h '^d=$(mktemp ' README.md FIRMWARE.md)
-args=("" " --xva latest" " --xva release" " --launcher-only" " --firmware-only")
+mapfile -t cmds < <(grep -h '^d=$(mktemp ' README.md INSTALL.md DESIGN.md FIRMWARE.md)
+args=("" " --iso" " --launcher-only" " --firmware-only")
 [[ ${#cmds[@]} == ${#args[@]} ]]
 for index in "${!args[@]}"; do
     [[ ${cmds[index]} == "${cmds[0]}${args[index]}" ]]
+done
+for entry in anoint setup.sh; do
+    help=$(bash "$entry" --help)
+    for option in '--xva latest' '--iso' '--gospel TAG' '--iso --gospel REF' '--amen' '--finish VM_UUID'; do
+        grep -Fq -- "$option" <<< "$help"
+    done
+    [[ $help != *'--xva release'* ]]
 done
 # Emulate the published response, the temp directory and bash handoff.
 curl() {

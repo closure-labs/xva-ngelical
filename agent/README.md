@@ -1,12 +1,74 @@
-# XVA-ngelical guest agent 0.1.0
+<a name="xva-ngelical-guest-agent-010"></a>
 
-This experimental x86-64 agent reports the running ZealOS version, heap capacity, free heap space and a heartbeat to the Xen host. It runs in one ZealOS terminal. You can keep using the other terminal. It requires no network card, changes no startup files and needs no additional host launcher beyond the one used to boot ZealOS.
+# Bearing witness · XVA-ngelical guest agent 0.1.0
+
+[Download the agent](https://github.com/closure-labs/xva-ngelical/releases/tag/agent-v0.1.0) · [Run it in ZealOS](#run-on-xcp-ng-83) · [Check the heartbeat](#verify-independently-on-the-host) · [Build from source](#build-from-source)
+
+The agent gives Xen a sign of life every minute. It reports the ZealOS version, heap capacity, free heap space and a heartbeat through XenStore. Leave it in one guest terminal and use the other for your work. It needs no network card, startup file changes or extra host launcher.
 
 Version 0.1.0 keeps its original `zealous-agent-0.1.0.iso` filename, Zealous console messages and `zealous/` XenStore service keys. Existing monitoring scripts can use the same paths.
 
-Use a disposable, single-vCPU ZealOS HVM guest. ZealOS runs applications at kernel privilege. Verify the media first. The agent expects exclusive use of the guest's XenStore connection. Do not combine it with another XenStore client, PV driver stack, multiple agent instances, suspend or migration. This is a reporting agent. It does not provide PV storage, networking, shutdown, ballooning, freeze, or backup coordination.
+> [!WARNING]
+> Use this experimental x86-64 agent on a disposable, single-vCPU ZealOS HVM guest. ZealOS runs applications at kernel privilege. Verify the media first. The agent needs exclusive use of the guest's XenStore connection. Do not combine it with another XenStore client, a PV driver stack, another agent instance, suspend or migration.
 
-## Build from source
+Its ministry is reporting only. The agent does not handle PV storage, networking, shutdown, ballooning, freeze or backup coordination.
+
+<a name="run-on-xcp-ng-83"></a>
+
+## The first vigil · Run on XCP-ng 8.3
+
+1. Download [the agent ISO and SHA256SUMS](https://github.com/closure-labs/xva-ngelical/releases/tag/agent-v0.1.0) to the same directory. Check the ISO with the following command. Stop if it does not report `OK`.
+
+   ```bash
+   grep '  zealous-agent-0.1.0.iso$' SHA256SUMS | sha256sum -c -
+   ```
+
+2. [Verify ZealOS boots from disk](../README.md#eject-and-verify-disk-boot) first. Upload the agent ISO to an accessible ISO SR and rescan it if needed. **Power off the guest**, select the agent ISO in the existing DVD drive in slot 2, then start the VM on the prepared host. Live media insertion returned a zero-block drive in testing. A cold start with the disc already present worked.
+
+   Keep disk first. Slot 0 stays empty with per-VM firmware or holds the read-only helper with stock firmware. The agent test used the helper layout.
+3. At the installed shell in XO Lite, enter each line separately. Capitalization matters. Check punctuation before pressing Enter. The console clipboard can drop shifted characters. Substitute the optical drive letter from `DriveRep;` if it differs.
+
+   ```text
+   DiskChange('T');
+   Dir;
+   ```
+
+   Look for `XEN.BIN` and `XEN.ZC` together. This disc is smaller than 1 MiB, so the size display can round down to zero. The tested disc reported a last block of 177. If the last block is zero or the files are missing, check the media and cold-start the guest before proceeding.
+4. Run the loader from the directory containing both files.
+
+   ```text
+   #include "XEN.ZC";
+   ```
+
+   If you omitted the final semicolon and the prompt returned without output, enter `;` on its own. Expect `XenStore verified` followed by a sample. Leave this terminal open and use another one for normal work.
+
+**To end the vigil**, press **Esc** in the agent's terminal. To restart in the same terminal and directory, enter `XenRun;`. A reboot clears the running task. Start the loader again when needed. When you are done, eject the agent ISO and leave the DVD drive attached.
+
+<a name="verify-independently-on-the-host"></a>
+
+## A second witness · Verify the heartbeat on the host
+
+Use the shell on the host running the VM. Replace the placeholder with the intended guest's UUID. The domain number changes after a reboot.
+
+```bash
+vm="<VM UUID>"
+xe vm-list uuid="$vm" params=power-state,resident-on,dom-id,os-version,services,PV-drivers-detected
+dom=$(xe vm-param-get uuid="$vm" param-name=dom-id)
+if [[ $dom =~ ^[1-9][0-9]*$ ]]; then
+    xenstore-ls "/local/domain/$dom/data"
+fi
+```
+
+| Host report | What to look for |
+| --- | --- |
+| `os-version` and `services` | The kernel version string, `zealous/version` and `zealous/heartbeat`. |
+| `zealous/heartbeat` | The first sample is 1. **Repeat after about 65 seconds** and check that the number advances. A stopped agent leaves its last values visible until the domain is destroyed or the keys are replaced. |
+| `meminfo_total` and `meminfo_free` | Compare with the guest terminal in KiB. The allocator's code and data pools exclude reserved memory. |
+| `PV-drivers-detected` | Expect false. This agent reports statistics. A tools badge alone cannot establish that it is still running. |
+
+<a name="build-from-source"></a>
+
+## Ordination · Build from source
 
 From the root of a checkout on an x86-64 Linux development machine, use Bash, GCC, GNU binutils, coreutils and Python 3. No Rust, Xen development libraries or root access are required.
 
@@ -24,7 +86,9 @@ The build links the native entry and C code into a flat, position-independent bi
 | `XEN.ZC` | ZealC loader and sampling loop. Keep it with the matching binary. |
 | `SHA256SUMS` | Verify all three generated files. |
 
-## Run the offline tests
+<a name="run-the-offline-tests"></a>
+
+## Trials before deployment · Run the offline tests
 
 Use a Python virtual environment with pip plus `bsdtar` from libarchive. Run the following from the repository root.
 
@@ -37,47 +101,9 @@ bash agent/test.sh
 
 This checks the C protocol logic and rebuilds twice, compares the output, verifies both filesystem views and executes the actual binary under an emulated Xen interface. Tests cover relocated Xen CPUID leaves, register preservation, fragmented responses, counter rollover, readback, corrupt messages, connection failures and timeout. A compiler change can alter the binary and generated loader checksum. Test new builds on a disposable VM before use.
 
-## Run on XCP-ng 8.3
+<a name="validation-for-010"></a>
 
-1. Download [the agent ISO and SHA256SUMS](https://github.com/closure-labs/xva-ngelical/releases/tag/agent-v0.1.0) to the same directory. Check the ISO with the following command. Stop if it does not report `OK`.
-
-   ```bash
-   grep '  zealous-agent-0.1.0.iso$' SHA256SUMS | sha256sum -c -
-   ```
-
-2. Upload the ISO to an accessible ISO SR and rescan it if needed. Finish [installing ZealOS](../README.md#eject-and-verify-disk-boot) first. Power off the guest, select the agent ISO in the existing DVD drive in slot 2 and start it on the prepared host. Keep disk first and leave the original boot layout intact. Slot 0 stays empty with per-VM firmware or holds the read-only helper with stock firmware. The agent test used the helper layout. Live media insertion returned a zero-block drive in testing. A cold start with the disc already present worked.
-3. At the installed shell in XO Lite, enter each line separately. Capitalization matters. Check punctuation before pressing Enter. The console clipboard can drop shifted characters. Substitute the optical drive letter from `DriveRep;` if it differs.
-
-   ```text
-   DiskChange('T');
-   Dir;
-   ```
-
-   Look for `XEN.BIN` and `XEN.ZC` together. This disc is smaller than 1 MiB, so the size display can round down to zero. The tested disc reported a last block of 177. If the last block is zero or the files are missing, check the media and cold-start the guest before proceeding.
-4. Run the loader from the directory containing both files.
-
-   ```text
-   #include "XEN.ZC";
-   ```
-
-   If the prompt returns without output after an include without a final semicolon, enter `;` on its own. Expect `XenStore verified` followed by a sample. Leave this terminal open and use another one for normal work. The agent refreshes approximately once a minute. Press **Esc** in its terminal to stop. To restart in the same terminal and directory, enter `XenRun;`. A reboot clears the running task. Start the loader again when needed.
-
-## Verify independently on the host
-
-Use the shell on the host running the VM. Replace the placeholder with the intended guest's UUID. The domain number changes after a reboot.
-
-```bash
-vm="<VM UUID>"
-xe vm-list uuid="$vm" params=power-state,resident-on,dom-id,os-version,services,PV-drivers-detected
-dom=$(xe vm-param-get uuid="$vm" param-name=dom-id)
-if [[ $dom =~ ^[1-9][0-9]*$ ]]; then
-    xenstore-ls "/local/domain/$dom/data"
-fi
-```
-
-Check `os-version` for the kernel's version string and `services` for `zealous/version` and `zealous/heartbeat`. The first heartbeat is 1. Repeat after about 65 seconds to confirm it advances. Compare `meminfo_total` and `meminfo_free` with the terminal in KiB. These refer to the allocator's code and data pools, which exclude reserved memory. Expect `PV-drivers-detected` to remain false on this guest. The agent does not claim to be a driver. A tools badge alone is not a liveness check. Stopping leaves the last values visible until the domain is destroyed or the keys are replaced.
-
-## Validation for 0.1.0
+## Testimony · Validation for 0.1.0
 
 The release was built with GCC 16.2.0. The validated ISO SHA-256 is `ceee3dd0a7c31ab4f4eddde553a4dd7cd64a42aa69a9c14d6befa9fccd30a27c`.
 
@@ -99,7 +125,9 @@ The design follows the [upstream Xen Guest Agent](https://gitlab.com/xen-project
 - It uses the [shared XenStore ring](https://github.com/xen-project/xen/blob/RELEASE-4.17.0/xen/include/public/io/xs_wire.h) for bounded synchronous requests. It sends notifications, polls for replies and checks operation, request ID, length and result. It never resets the connection. The only writes are domain-relative OS, memory and agent service fields. The agent reads the OS name and heartbeat back for verification. It never interprets host commands.
 - [Xenopsd watches](https://github.com/xapi-project/xen-api/blob/v26.1.23/ocaml/xenopsd/xc/xenops_server_xen.ml#L1289-L1311) include the service subtree. Publishing the heartbeat last allows [XAPI](https://github.com/xapi-project/xen-api/blob/v26.1.23/ocaml/xapi/xapi_guest_agent.ml#L233-L253) to report the service. Writes are separate, so a failed sample may leave partial values.
 
-## Troubleshooting
+<a name="troubleshooting"></a>
+
+## When the heartbeat falls silent · Troubleshooting
 
 | Code | Meaning |
 | --- | --- |
